@@ -22,7 +22,7 @@ fn write_zip(root: &Path, month: &str, body: &str) {
 }
 
 fn row(date: &str, micros: bool) -> String {
-    let timestamp = parse_date(date).unwrap().assume_utc().unix_timestamp();
+    let timestamp = parse_date(date).unwrap().timestamp();
     format!(
         "{},1,2,3,4,5",
         timestamp * if micros { 1_000_000 } else { 1_000 }

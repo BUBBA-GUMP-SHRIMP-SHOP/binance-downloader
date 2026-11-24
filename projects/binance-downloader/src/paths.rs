@@ -41,13 +41,7 @@ impl FileInfo {
             "expected monthly 1m spot klines"
         );
         let symbol = parts[5];
-        ensure!(
-            !symbol.is_empty()
-                && symbol
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-            "invalid symbol"
-        );
+        ensure!(archive::valid_symbol(symbol), "invalid symbol");
         let filename = parts[7];
         Self::from_filename(symbol, filename)
     }
@@ -167,15 +161,21 @@ async fn download_to(
     }
     .await;
     drop(file);
-    if let Err(error) = result {
-        tokio::fs::remove_file(&temporary)
+    let result = match result {
+        Ok(()) => tokio::fs::rename(&temporary, path)
             .await
-            .context("removing incomplete download")?;
+            .context("committing completed download"),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        if let Err(cleanup) = tokio::fs::remove_file(&temporary).await {
+            return Err(error.context(format!(
+                "removing {} failed: {cleanup}",
+                temporary.display()
+            )));
+        }
         return Err(error);
     }
-    tokio::fs::rename(&temporary, path)
-        .await
-        .context("committing completed download")?;
     Ok(Outcome::Downloaded)
 }
 

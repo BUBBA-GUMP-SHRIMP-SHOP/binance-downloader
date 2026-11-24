@@ -1,6 +1,6 @@
 # kline-web-provider
 
-A Rocket web server and starting point for serving kline data.
+A Rocket web server for archived Binance spot klines.
 
 Run from the workspace root:
 
@@ -33,34 +33,36 @@ The server listens at `http://127.0.0.1:8000` by default:
 ```bash
 curl http://127.0.0.1:8000/klines \
   -H 'Content-Type: application/json' \
-  -d '{"endDate":"2026-11-16T14:30","startDate":"2026-11-17T18:00","symbol":"BTCUSDT"}'
+  -d '{"date":"2026-11-17T18:00:00Z","symbol":"BTCUSDT","window":10,"clusters":3}'
 ```
 
-`symbol` is required. Both dates are optional: `startDate` defaults to current
-UTC time, and `endDate` defaults to one calendar month before `startDate`. `endDate` must be on or before `startDate`. Earlier values are automatically
-trimmed to one calendar month before `startDate` (clamped to the last day of
-the previous month), including when `startDate` defaults to now. Dates use `YYYY-MM-DDTHH:MM` and are interpreted as UTC. The
-inclusive range filters rows by their opening timestamp. Symbols may contain only
-ASCII letters, digits, and underscores, and must not be empty.
-Optional `window` is a nonnegative integer limiting output lines after any
-carry-forward and gain processing. Omit it for all available rows; `0` returns
-an empty response. Fewer rows are returned when the resolved date range has
-insufficient data. Before applying clusters, `window` also shortens the base
-date range to at most that many minutes before `startDate`, preserving any
-shorter given range. For `window: 10` and `clusters: 3`, the recalculated
-`endDate` is 30 minutes before `startDate` when the base range permits it.
-Optional `clusters` is a positive integer (default `1`). After all date, symbol, and zero-window checks, it multiplies the resolved
-base window (clamped to one calendar month), extending that
-window's duration by moving `endDate` backward, keeping `startDate` fixed.
-For example, a one-day window with `clusters: 3` becomes three days. This final
-window can exceed one month. The output line cap is also multiplied: `window: 10` with `clusters: 3`
-returns up to 30 lines from the expanded date range.
-Invalid cluster values or expansion beyond the supported date range return HTTP 422.
+All three POST endpoints take `kline_retriever::retrieval_config::RetrievalConfig`
+as JSON payload:
+
+- `date`: RFC 3339 anchor date, stored in UTC. Defaults to the current time.
+- `symbol`: required symbol (`[A-Za-z0-9_]+`).
+- `window`: positive integer (minutes). Defaults to 1.
+- `clusters`: positive integer up to `50000`. Defaults to 1.
+
+The resolved retrieval span is `window * clusters` minutes in the past from a
+corrected start date. After download preparation, the server resolves the latest
+available row at or before `date`:
+
+- exact timestamp => `Match`
+- earlier timestamp => `Corrected`
+- none available => `None` and no data rows are emitted
+
+Add `?includeConfigMeta=true` to `/klines`, `/klines-jsonl`, or `/indi-jsonl` to
+prepend one JSON line containing `RetrievalConfigMeta` (`startDate`, `window`,
+`clusters`, `correctedStartDate`, `endDate`) before normal output. The metadata
+line does not count toward the row limit or an INDI aggregation window.
 
 Without `--destination`, the archive root follows the shared `archive` crate: `ARCHIVE_BASE_PATH`, then the
 OS data directory, then the current directory, with `binance-archive` appended.
 Before streaming, the endpoint queues every month touched by the inclusive range
-through `binance-downloader` and waits for completion. Existing nonempty files are
+through `binance-downloader` and waits for completion. If correcting the anchor
+adds earlier months to the span, the endpoint prepares them before streaming.
+Existing nonempty files are
 reused. Download preparation is serialized across requests to prevent conflicting
 writes, and continues to completion if a waiting request disconnects.
 
@@ -69,7 +71,8 @@ silently skipped in the HTTP response. The endpoint streams the locally availabl
 rows, even when some months are missing. If no rows are available, it returns
 HTTP 200 with an empty CSV body.
 
-Extra fields, nulls, invalid dates, and reversed ranges return HTTP 422; malformed
+Extra fields, nulls, invalid dates, and spans outside the supported date range
+return HTTP 422. Malformed
 JSON returns HTTP 400. Archive errors before the first matching row return HTTP
 500. Errors after streaming starts terminate the body with a read error, since
 HTTP headers have already been sent. Client disconnects stop the publisher by
@@ -84,7 +87,7 @@ failures remain silent and only available data is returned.
 ```bash
 curl --no-buffer http://127.0.0.1:8000/klines-jsonl \
   -H 'Content-Type: application/json' \
-  -d '{"endDate":"2025-01-01T00:00","startDate":"2025-01-01T00:01","symbol":"BTCUSDT"}'
+  -d '{"date":"2025-01-01T00:01:00Z","window":10,"clusters":1,"symbol":"BTCUSDT"}'
 ```
 
 The response is `application/x-ndjson`, one JSON object per line, containing
@@ -112,7 +115,7 @@ Omitting `carry-forward` or using `carry-forward=false` returns only archived ro
 ```bash
 curl --no-buffer 'http://127.0.0.1:8000/klines-jsonl?carry-forward=true' \
   -H 'Content-Type: application/json' \
-  -d '{"endDate":"2025-01-01T00:00","startDate":"2025-01-01T00:10","symbol":"BTCUSDT"}'
+  -d '{"date":"2025-01-01T00:10:00Z","window":10,"clusters":1,"symbol":"BTCUSDT"}'
 ```
 
 ### Gain
@@ -147,8 +150,7 @@ reused. Download preparation must succeed before any archive reader, gain
 processing, or aggregation starts. A failed required download (including HTTP
 404) returns HTTP 503 instead of serving partial data.
 
-`POST /indi-jsonl` accepts the same JSON body, requires a positive `window`, and
-always applies carry-forward followed by gain, equivalent to
+`POST /indi-jsonl` accepts the same JSON body and always applies carry-forward followed by gain, equivalent to
 `/klines-jsonl?carry-forward=true&gain=true`. It then groups consecutive gain rows
 into nonoverlapping windows of `window` rows, producing up to `clusters` NDJSON
 lines (`clusters` defaults to 1). It emits complete windows only; insufficient
@@ -157,10 +159,10 @@ available data can result in fewer lines, including an empty response.
 ```bash
 curl --no-buffer http://localhost:8000/indi-jsonl \
   -H 'Content-Type: application/json' \
-  -d '{"startDate":"2026-07-01T00:00","window":10,"clusters":3,"symbol":"BTCUSDT"}'
+  -d '{"date":"2026-07-01T00:00:00Z","window":10,"clusters":3,"symbol":"BTCUSDT"}'
 ```
 
-This request resolves `endDate` to `2026-06-30T23:30` and aggregates the 30 gain
+This request resolves `endDate` to `2026-06-30T23:30:00Z` and aggregates the 30 gain
 rows into three windows of ten, when all required data is available.
 Each output object contains:
 

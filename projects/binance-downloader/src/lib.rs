@@ -77,13 +77,30 @@ pub fn start_downloads(
     options: DownloadOptions,
     capacity: usize,
 ) -> Result<(DownloadSender, JoinHandle<Result<()>>)> {
+    start_download_queue(options, capacity, false)
+}
+
+/// Start a bounded queue that reports unavailable archives as failures.
+pub fn start_required_downloads(
+    options: DownloadOptions,
+    capacity: usize,
+) -> Result<(DownloadSender, JoinHandle<Result<()>>)> {
+    start_download_queue(options, capacity, true)
+}
+
+fn start_download_queue(
+    options: DownloadOptions,
+    capacity: usize,
+    require_archives: bool,
+) -> Result<(DownloadSender, JoinHandle<Result<()>>)> {
     ensure!(capacity > 0, "channel capacity must be positive");
     let mut downloader = Downloader::new(options)?;
     let (sender, receiver) = mpsc::channel(capacity);
     let task = tokio::spawn(async move {
-        let result =
-            processor::run_channel(receiver, downloader.jobs, |line| downloader.download(line))
-                .await;
+        let result = processor::run_channel(receiver, downloader.jobs, |line| {
+            downloader.download(line, require_archives)
+        })
+        .await;
         downloader.finish(result)
     });
     Ok((DownloadSender(sender), task))
@@ -92,7 +109,10 @@ pub fn start_downloads(
 /// Download links from newline-delimited input, preserving CLI input semantics.
 pub async fn run<R: AsyncBufRead + Unpin>(reader: R, options: DownloadOptions) -> Result<()> {
     let mut downloader = Downloader::new(options)?;
-    let result = processor::run(reader, downloader.jobs, |line| downloader.download(line)).await;
+    let result = processor::run(reader, downloader.jobs, |line| {
+        downloader.download(line, false)
+    })
+    .await;
     downloader.finish(result)
 }
 
@@ -131,6 +151,7 @@ impl Downloader {
     fn download(
         &mut self,
         line: String,
+        require_archives: bool,
     ) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
         let parsed = paths::FileInfo::parse(&line);
         let duplicate = parsed
@@ -157,6 +178,12 @@ impl Downloader {
                     display.progress(id, bytes, total)
                 })
                 .await;
+            let outcome = match outcome {
+                Ok(paths::Outcome::Missing) if require_archives => {
+                    Err(anyhow::anyhow!("required archive is unavailable"))
+                }
+                result => result,
+            };
             display.finish(id, outcome);
         }
     }

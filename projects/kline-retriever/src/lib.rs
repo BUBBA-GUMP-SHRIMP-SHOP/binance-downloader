@@ -1,20 +1,21 @@
 //! Stream locally archived monthly spot klines through a Tokio channel.
 
+mod monthly;
+pub mod retrieval_config;
+
 use anyhow::{Context, Result, ensure};
-use std::{
-    fs::File,
-    io::{BufRead, BufReader},
-    path::PathBuf,
-};
-pub use time::PrimitiveDateTime;
-use tokio::sync::mpsc::UnboundedSender;
+use archive::MonthlyArchive;
+pub use chrono::{DateTime, Utc};
+use chrono::{Datelike, NaiveDateTime};
+use std::{ops::ControlFlow, path::PathBuf};
+use tokio::sync::mpsc::{Sender, UnboundedSender};
 
 /// Parse a minute-precision date (`YYYY-MM-DDTHH:MM`), interpreted as UTC.
-pub fn parse_date(value: &str) -> Result<PrimitiveDateTime> {
+pub fn parse_date(value: &str) -> Result<DateTime<Utc>> {
     ensure!(value.len() == 16, "expected YYYY-MM-DDTHH:MM");
-    let format =
-        time::format_description::parse_borrowed::<3>("[year]-[month]-[day]T[hour]:[minute]")?;
-    PrimitiveDateTime::parse(value, &format).context("invalid date")
+    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M")
+        .map(|date| date.and_utc())
+        .context("invalid date")
 }
 
 /// Publish CSV rows with opening timestamps in the inclusive UTC date range.
@@ -25,78 +26,79 @@ pub fn parse_date(value: &str) -> Result<PrimitiveDateTime> {
 pub async fn publish_lines(
     archive_root: PathBuf,
     symbol: String,
-    start: PrimitiveDateTime,
-    end: PrimitiveDateTime,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
     sender: UnboundedSender<String>,
 ) -> Result<u64> {
+    publish(
+        archive_root,
+        symbol,
+        start,
+        end,
+        sender,
+        UnboundedSender::is_closed,
+        |sender, row| sender.send(row).is_ok(),
+    )
+    .await
+}
+
+/// Publish rows with backpressure on a bounded channel.
+pub async fn publish_lines_bounded(
+    archive_root: PathBuf,
+    symbol: String,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    sender: Sender<String>,
+) -> Result<u64> {
+    publish(
+        archive_root,
+        symbol,
+        start,
+        end,
+        sender,
+        Sender::is_closed,
+        |sender, row| sender.blocking_send(row).is_ok(),
+    )
+    .await
+}
+
+fn archive_month(date: DateTime<Utc>) -> MonthlyArchive {
+    MonthlyArchive::new(date.year(), date.month()).expect("chrono month is valid")
+}
+
+async fn publish<S: Send + 'static>(
+    archive_root: PathBuf,
+    symbol: String,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    sender: S,
+    is_closed: impl Fn(&S) -> bool + Send + 'static,
+    send: impl Fn(&S, String) -> bool + Send + 'static,
+) -> Result<u64> {
     ensure!(start <= end, "start date must not follow end date");
-    ensure!(
-        !symbol.is_empty()
-            && symbol
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-        "invalid symbol"
-    );
+    ensure!(archive::valid_symbol(&symbol), "invalid symbol");
     tokio::task::spawn_blocking(move || {
-        let start_us = start.assume_utc().unix_timestamp_nanos() / 1_000;
-        let end_us = end.assume_utc().unix_timestamp_nanos() / 1_000;
-        let mut month = (start.year(), start.month() as u8);
-        let last = (end.year(), end.month() as u8);
+        let range = i128::from(start.timestamp_micros())..=i128::from(end.timestamp_micros());
         let mut published = 0;
-        while month <= last {
-            if sender.is_closed() {
+        for month in archive_month(start).through(archive_month(end)) {
+            if is_closed(&sender) {
                 break;
             }
-            let (year, number) = month;
-            let filename = format!("{symbol}-1m-{year:04}-{number:02}.zip");
-            let path = archive::monthly_kline_path(&archive_root, &symbol, &filename);
-            let file = match File::open(&path) {
-                Ok(file) => Some(file),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    return Err(error).with_context(|| format!("opening {}", path.display()));
+            let result = monthly::visit_rows(&archive_root, &symbol, month, |line, timestamp| {
+                if is_closed(&sender) {
+                    return ControlFlow::Break(());
                 }
-            };
-            if let Some(file) = file {
-                let mut zip = zip::ZipArchive::new(file)
-                    .with_context(|| format!("reading {}", path.display()))?;
-                let csv_name = filename.replace(".zip", ".csv");
-                let csv = zip
-                    .by_name(&csv_name)
-                    .with_context(|| format!("missing {csv_name} in {}", path.display()))?;
-                for (index, line) in BufReader::new(csv).lines().enumerate() {
-                    if sender.is_closed() {
-                        return Ok(published);
+                if range.contains(&timestamp) {
+                    if !send(&sender, line) {
+                        return ControlFlow::Break(());
                     }
-                    let line =
-                        line.with_context(|| format!("reading {csv_name} line {}", index + 1))?;
-                    let timestamp: i128 = line
-                        .split(',')
-                        .next()
-                        .unwrap_or("")
-                        .parse()
-                        .with_context(|| {
-                            format!("invalid opening timestamp in {csv_name} line {}", index + 1)
-                        })?;
-                    // Binance spot archives use microseconds from January 2025.
-                    let timestamp_us = if year >= 2025 {
-                        timestamp
-                    } else {
-                        timestamp.checked_mul(1_000).context("timestamp overflow")?
-                    };
-                    if timestamp_us >= start_us && timestamp_us <= end_us {
-                        if sender.send(line).is_err() {
-                            return Ok(published);
-                        }
-                        published += 1;
-                    }
+                    published += 1;
                 }
+                ControlFlow::Continue(())
+            })?;
+            if result.is_break() {
+                break;
             }
-            month = if number == 12 {
-                (year + 1, 1)
-            } else {
-                (year, number + 1)
-            };
         }
         Ok(published)
     })

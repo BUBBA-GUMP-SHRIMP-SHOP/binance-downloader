@@ -1,49 +1,61 @@
 use anyhow::{Result, ensure};
 use std::future::Future;
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt},
+    io::{AsyncBufRead, AsyncBufReadExt, Empty, Lines},
+    sync::mpsc::Receiver,
     task::JoinSet,
 };
 
 /// Process a bounded channel until all senders close, then finish active work.
 pub async fn run_channel<F, Fut>(
-    mut receiver: tokio::sync::mpsc::Receiver<String>,
+    receiver: Receiver<String>,
     parallelism: usize,
-    mut worker: F,
+    worker: F,
 ) -> Result<()>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    ensure!(parallelism > 0, "parallelism must be positive");
-    let mut tasks = JoinSet::new();
-    let result: Result<()> = async {
-        loop {
-            if tasks.len() >= parallelism {
-                tasks.join_next().await.transpose()?;
-            }
-            let Some(line) = receiver.recv().await else {
-                break;
-            };
-            tasks.spawn(worker(line));
-        }
-        Ok(())
-    }
-    .await;
-    let mut task_result = Ok(());
-    while let Some(result) = tasks.join_next().await {
-        if let Err(error) = result {
-            task_result = Err(error.into());
-        }
-    }
-    result?;
-    task_result
+    process(parallelism, worker, Input::<Empty>::Channel(receiver)).await
 }
 
 /// Read incrementally and apply backpressure without blocking runtime threads.
 /// Item failures are reported by the worker. A line containing `poison pill`
 /// ends input; previously started workers are drained normally.
-pub async fn run<R, F, Fut>(reader: R, parallelism: usize, mut worker: F) -> Result<()>
+pub async fn run<R, F, Fut>(reader: R, parallelism: usize, worker: F) -> Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    F: FnMut(String) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    process(parallelism, worker, Input::Lines(reader.lines())).await
+}
+
+enum Input<R> {
+    Channel(Receiver<String>),
+    Lines(Lines<R>),
+}
+
+impl<R: AsyncBufRead + Unpin> Input<R> {
+    async fn next_item(&mut self) -> Result<Option<String>> {
+        let lines = match self {
+            Self::Channel(receiver) => return Ok(receiver.recv().await),
+            Self::Lines(lines) => lines,
+        };
+        while let Some(line) = lines.next_line().await? {
+            if line.contains("poison pill") {
+                break;
+            }
+            let line = line.trim();
+            if !line.is_empty() && !line.starts_with('#') {
+                return Ok(Some(line.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+async fn process<R, F, Fut>(parallelism: usize, mut worker: F, mut input: Input<R>) -> Result<()>
 where
     R: AsyncBufRead + Unpin,
     F: FnMut(String) -> Fut,
@@ -51,27 +63,19 @@ where
 {
     ensure!(parallelism > 0, "parallelism must be positive");
     let mut tasks = JoinSet::new();
-    let mut lines = reader.lines();
     let input_result: Result<()> = async {
         loop {
             if tasks.len() >= parallelism {
                 tasks.join_next().await.transpose()?;
             }
-            let Some(line) = lines.next_line().await? else {
-                break;
+            let Some(line) = input.next_item().await? else {
+                return Ok(());
             };
-            if line.contains("poison pill") {
-                break;
-            }
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            tasks.spawn(worker(line.to_owned()));
+            tasks.spawn(worker(line));
         }
-        Ok(())
     }
     .await;
+
     // Finish active writes even when reading the input fails.
     let mut task_result = Ok(());
     while let Some(result) = tasks.join_next().await {

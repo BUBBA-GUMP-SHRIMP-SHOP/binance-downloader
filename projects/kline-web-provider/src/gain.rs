@@ -23,10 +23,10 @@ pub(crate) fn gain(former: f64, later: f64) -> Option<f64> {
     if !value.is_finite() {
         return None;
     }
-    let scaled = value * 10_000.0;
+    let scaled = value * 100_000.0;
     // Values this large already have no fractional precision in f64.
     let truncated = if scaled.is_finite() {
-        scaled.trunc() / 10_000.0
+        scaled.trunc() / 100_000.0
     } else {
         value
     };

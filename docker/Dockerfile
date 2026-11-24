@@ -17,8 +17,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /build/target/release/kline-web-provider /app/kline-web-provider
 
-ENV SERVER_ADDRESS=0.0.0.0 \
-    SERVER_PORT=8000
+ENV ROCKET_ADDRESS=0.0.0.0 \
+    ROCKET_PORT=8000
 
 USER app
 EXPOSE 8000

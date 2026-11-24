@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use kline_retriever::{parse_date, publish_lines};
+use kline_retriever::{parse_date, publish_lines_bounded};
 use std::io::{self, Write};
 use tokio::sync::mpsc;
 
@@ -17,8 +17,14 @@ async fn main() -> Result<()> {
         .get(3)
         .map(Into::into)
         .unwrap_or_else(archive::default_archive_root);
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    let publisher = tokio::spawn(publish_lines(root, args[0].clone(), start, end, sender));
+    let (sender, mut receiver) = mpsc::channel(64);
+    let publisher = tokio::spawn(publish_lines_bounded(
+        root,
+        args[0].clone(),
+        start,
+        end,
+        sender,
+    ));
     let mut stdout = io::BufWriter::new(io::stdout());
     while let Some(line) = receiver.recv().await {
         writeln!(stdout, "{line}")?;
