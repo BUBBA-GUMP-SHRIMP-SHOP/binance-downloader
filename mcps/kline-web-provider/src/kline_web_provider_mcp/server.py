@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
 
 import httpx
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 
 
-DEFAULT_BASE_URL = "http://127.0.0.1:9101"
+DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 BASE_URL_ENV_VAR = "KLINE_WEB_PROVIDER_BASE_URL"
 
 
@@ -157,14 +159,29 @@ def create_server(client: httpx.AsyncClient) -> MCPServer:
     return mcp
 
 
-async def _run() -> None:
+async def _run(transport: str) -> None:
     base_url = os.getenv(BASE_URL_ENV_VAR, DEFAULT_BASE_URL).rstrip("/")
     async with httpx.AsyncClient(base_url=base_url, timeout=30.0) as client:
-        await create_server(client).run_stdio_async()
+        server = create_server(client)
+        if transport == "stdio":
+            await server.run_stdio_async()
+        else:
+            await server.run_streamable_http_async(
+                host="0.0.0.0",
+                port=8000,
+                json_response=True,
+                stateless_http=True,
+                transport_security=TransportSecuritySettings(
+                    enable_dns_rebinding_protection=True,
+                    allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+                ),
+            )
 
 
 def main() -> None:
-    asyncio.run(_run())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+    asyncio.run(_run(parser.parse_args().transport))
 
 
 if __name__ == "__main__":

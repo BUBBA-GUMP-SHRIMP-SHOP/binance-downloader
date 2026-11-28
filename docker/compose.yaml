@@ -13,3 +13,15 @@ services:
     volumes:
       - /home/jbc/.local/share/binance-archive:/app/data
     restart: always
+
+  kline-web-provider-mcp:
+    image: kline-web-provider-mcp:latest
+    build:
+      context: ../mcps/kline-web-provider
+    command: ["--transport", "streamable-http"]
+    ports:
+      - "127.0.0.1:9101:8000"
+    depends_on:
+      - kline-web-provider
+    environment:
+      KLINE_WEB_PROVIDER_BASE_URL: http://kline-web-provider:8000

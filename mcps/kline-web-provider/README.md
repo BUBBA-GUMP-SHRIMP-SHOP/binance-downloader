@@ -1,6 +1,6 @@
 # kline-web-provider MCP server
 
-This stdio MCP server exposes CSV and JSON Lines resources backed by the
+This MCP server exposes CSV and JSON Lines resources backed by the
 [Rust kline-web-provider service](../../projects/kline-web-provider/README.md).
 
 ## Setup
@@ -45,6 +45,19 @@ that use an `mcpServers` JSON configuration, use:
 `http://127.0.0.1:8000`. The client launches the MCP server, which uses one shared
 async HTTP client for backend requests. The HTTP timeouts are 30 seconds for
 GET requests and 90 seconds for POST requests.
+
+## Run with Docker Compose
+
+From the repository root, build and start both services:
+
+```bash
+docker compose -f docker/compose.yaml up -d --build
+```
+
+Configure your MCP client to use Streamable HTTP at
+`http://127.0.0.1:9101/mcp`. Compose publishes this endpoint on the host
+loopback interface. The MCP container connects to the backend at
+`http://kline-web-provider:8000` on the Compose network.
 
 ## Read a resource
 
