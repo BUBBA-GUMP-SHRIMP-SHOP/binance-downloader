@@ -1,0 +1,23 @@
+[project]
+name = "kline-web-provider-mcp"
+version = "0.1.0"
+description = "MCP server exposing kline-web-provider endpoint resources"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27,<1",
+    "mcp>=2,<3",
+]
+
+[project.scripts]
+kline-web-provider-mcp = "kline_web_provider_mcp.server:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
