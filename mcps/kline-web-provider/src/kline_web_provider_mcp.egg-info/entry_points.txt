@@ -1,0 +1,2 @@
+[console_scripts]
+kline-web-provider-mcp = kline_web_provider_mcp.server:main
