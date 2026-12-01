@@ -25,3 +25,4 @@ services:
       - kline-web-provider
     environment:
       KLINE_WEB_PROVIDER_BASE_URL: http://kline-web-provider:8000
+    restart: always
