@@ -4,8 +4,9 @@ Start the service on port 9001 with the host archive directory and automatic
 restarts:
 
 ```bash
+cargo build --locked --release -p kline-web-provider
 cd docker
-docker compose up -d
+docker compose up -d --build
 ```
 
 Compose mounts `/home/jbc/.local/share/binance-archive` at `/app/data` and runs
@@ -15,7 +16,8 @@ The service is available at `http://localhost:9001` and uses `restart: always`.
 Build from the workspace root:
 
 ```bash
-docker build -f docker/Dockerfile -t kline-web-provider .
+cargo build --locked --release -p kline-web-provider
+docker build -f docker/Dockerfile.binary -t kline-web-provider .
 docker run --rm -p 8000:8000 -v kline-archives:/app/data kline-web-provider
 ```
 

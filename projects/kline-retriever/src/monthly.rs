@@ -39,11 +39,15 @@ pub(crate) fn visit_rows(
                 format!("invalid opening timestamp in {csv_name} line {line_number}")
             })?;
         // Binance spot archives switched from milliseconds to microseconds in 2025.
-        let timestamp_us = if month.year() < 2025 {
-            timestamp.checked_mul(1_000).context("timestamp overflow")?
-        } else {
-            timestamp
-        };
+        // let timestamp_us = if month.year() < 2025 {
+        //     timestamp.checked_mul(1_000).context("timestamp overflow")?
+        // } else {
+        //     timestamp
+        // };
+        let mut timestamp_us = timestamp;
+        if timestamp_us <= 10_000_000_000_000 {
+            timestamp_us = timestamp_us.checked_mul(1_000).context("timestamp overflow")?;
+        }
         if visit(line, timestamp_us).is_break() {
             return Ok(ControlFlow::Break(()));
         }

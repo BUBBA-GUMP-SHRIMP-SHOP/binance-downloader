@@ -3,7 +3,7 @@ services:
     image: kline-web-provider:latest
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: docker/Dockerfile.binary
     user: "1000:1000"
     ports:
       - "9001:8000"
