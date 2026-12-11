@@ -1,58 +1,76 @@
+from pathlib import Path
+
 import pandas as pd
 
+
+DEFAULT_DATASET = Path("data") / "indi-jsonl-BTCUSDT-w1-c1.jsonl"
+
+
 def fix_timestamp(df):
-    """Convert millisecond open times to microseconds in place."""
+    """Convert mixed millisecond and microsecond open times to datetimes in place."""
     open_time = df["open_time"].astype("int64")
     milliseconds = open_time < 100_000_000_000_000
-    df["open_time"] = open_time.where(~milliseconds, open_time * 1000)
-    df["open_time"] = pd.to_datetime(df["open_time"], unit="us")
-    # df = df.sort_values("open_time", ascending=False)
+    df["open_time"] = pd.to_datetime(
+        open_time.where(~milliseconds, open_time * 1000), unit="us"
+    )
     return df
-def load_dataset(file="../data/indi-jsonl-BTCUSDT-w1-c1.jsonl"):
-    return fix_timestamp(pd.read_json(file, lines=True))
-def extract_columns(df, columns, mapping=None):
-    """Extract specified columns and optionally rename them based on the provided mapping."""
-    df_extracted = df[columns].copy()
-    if mapping:
-        df_extracted = df_extracted.rename(
-            columns=dict(zip(columns, mapping))
-        )
-    return df_extracted
 
-def _cut_nm(df, isM=True):
-    columns = ["open", "high", "low", "close"]
-    out = df[columns]
-    if out.empty:
-        return out
-    out = out.sub(out["close"].iloc[0]) if isM else out.add(out["close"].iloc[0])
-    out = out.cumsum()
+
+def load_dataset(file=None):
+    """Load a JSONL export from the given path or the repository's data directory."""
+    if file is None:
+        file = DEFAULT_DATASET
+        if not file.is_file() and (Path("..") / file).is_file():
+            file = Path("..") / file
+    with pd.read_json(file, lines=True, chunksize=100_000) as reader:
+        return pd.concat((fix_timestamp(chunk) for chunk in reader), ignore_index=True)
+
+
+def extract_columns(df, columns, mapping=None):
+    """Extract specified columns and optionally rename them."""
+    out = df[columns].copy()
+    if mapping:
+        out = out.rename(columns=dict(zip(columns, mapping)))
+    return out
+
+
+def _cut_nm(df):
+    out = df[["open", "high", "low", "close"]].copy()
+    if not out.empty:
+        out = (out - out["close"].iloc[0]).cumsum()
     out["open_time"] = df["open_time"]
     return out
+
+
 def cut_m(df, index, m):
-    """Return rows through index + m, relative to the first close."""
-    return _cut_nm(df.iloc[index:index + m], isM=True)
+    """Return up to m rows going forward from index, relative to the first close."""
+    return _cut_nm(df.iloc[index:index + m])
+
+
 def cut_n(df, index, n):
-    """Return up to n + 1 rows backward, relative to the first close."""
-    return _cut_nm(df.iloc[index - n + 1:index + 1][::-1])
+    """Return up to n rows going backward from index, relative to the first close."""
+    return _cut_nm(df.iloc[max(0, index - n + 1):index + 1][::-1])
 
-def _window_dataframe(df, w=1, isM=True):
-    g = df.rolling(w)
 
+def _window_dataframe(df, w=1, is_forward=True):
+    rolling = df.rolling(w)
     out = pd.DataFrame()
-    out["open_time"]    = df["open_time"][::w]
-    out["open"]         = g["open"] .first()    if isM else g["open"] .last()
-    out["high"]         = g["high"] .max()
-    out["low"]          = g["low"]  .min()
-    out["close"]        = g["close"].last()     if isM else g["close"].first()
-    out = out.dropna()
-    out = pd.concat([df.iloc[[0]], out])
+    out["open_time"] = df["open_time"].iloc[w::w]
+    out["open"] = rolling["open"].first() if is_forward else rolling["open"].last()
+    out["high"] = rolling["high"].max()
+    out["low"] = rolling["low"].min()
+    out["close"] = rolling["close"].last() if is_forward else rolling["close"].first()
+    out = pd.concat([df.iloc[[0]], out.dropna()])
+    out[["open", "high", "low", "close"]] = out[["open", "high", "low", "close"]] * -1.0
     return out
+
 def window_dataframe_m(df, c=1, w=1):
-    out = _window_dataframe(df.copy().iloc[:c * w + 1], w, isM=True)
-    assert len(out) == c + 1, f"Expected length {c + 1}, but got {len(out)}"
-    return out
-def window_dataframe_n(df, c=1, w=1):
-    out = _window_dataframe(df.copy().iloc[:c * w + 1], w, isM=False)
+    out = _window_dataframe(df.iloc[:c * w + 1], w, is_forward=True)
     assert len(out) == c + 1, f"Expected length {c + 1}, but got {len(out)}"
     return out
 
+
+def window_dataframe_n(df, c=1, w=1):
+    out = _window_dataframe(df.iloc[:c * w + 1], w, is_forward=False)
+    assert len(out) == c + 1, f"Expected length {c + 1}, but got {len(out)}"
+    return out

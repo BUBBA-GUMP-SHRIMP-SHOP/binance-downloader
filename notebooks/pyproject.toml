@@ -1,7 +1,7 @@
 [project]
 name = "kline_opportunity_extractor"
 version = "0.1.0"
-description = "Add your description here"
+description = "BTCUSDT indicator preparation for Jupyter notebooks"
 readme = "README.md"
 authors = [
     { name = "Romeo Disca", email = "romeo.disca@gmail.com" }
@@ -11,11 +11,8 @@ dependencies = [
     "mypy>=2.4.1",
     "numpy>=2.5.5",
     "pandas>=3.1.2",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
 ]
-
-[project.scripts]
-notebooks = "jupyter_notebooks:main"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
