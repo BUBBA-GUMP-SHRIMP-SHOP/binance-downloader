@@ -74,3 +74,34 @@ def window_dataframe_n(df, c=1, w=1):
     out = _window_dataframe(df.iloc[:c * w + 1], w, is_forward=False)
     assert len(out) == c + 1, f"Expected length {c + 1}, but got {len(out)}"
     return out
+
+def generate_opportunity(df):
+    """Generate an opportunity DataFrame from the given windowed data."""
+    # Placeholder implementation, replace with actual logic
+    out = pd.Series()
+
+    out["open_time"] = df["open_time"].iloc[0]
+
+    out["d_gain"] = df["high"].argmax()
+    out["gain"]   = df["high"].iloc[out["d_gain"]]
+
+    out["d_pain"] = df["low" ].argmin()
+    out["pain"]   = df["low"].iloc[out["d_pain"]]
+
+    return out
+
+def get_features(df, m=4, w=5):
+    def fun(idx):
+        if idx % 100 == 0:
+            print(f"Processing index {idx}")
+        try:
+            cdm = cut_m(df, index=idx, m=m)
+            wdm = window_dataframe_m(cdm, c=m, w=w)
+            opp = generate_opportunity(wdm)
+        except AssertionError as e:
+            opp = pd.Series()
+        return opp
+
+    out = pd.concat(map(lambda s: s.to_frame().T, [ fun(idx) for idx in range(len(df)) ]), ignore_index=True)
+
+    return out
