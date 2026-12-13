@@ -3,3 +3,5 @@
 .oberon/
 
 /notebooks/.venv/
+*.pyc
+__pycache__/

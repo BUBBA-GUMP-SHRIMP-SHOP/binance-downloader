@@ -181,3 +181,56 @@ def get_features(df: pd.DataFrame, m: int = 4, w: int = 5) -> pd.DataFrame:
         result.loc[rows, "d_pain"] = d_pain
         result.loc[rows, "pain"] = lows[positions, d_pain]
     return result
+
+
+def get_backward_highs(
+    df: pd.DataFrame, features: pd.DataFrame, c: int = 6, w: int = 5
+) -> pd.DataFrame:
+    """Add backward window highs to dated feature rows, in feature order."""
+    result = get_backward_extrema(df, features, c, w)
+    return result[["open_time", *(f"high_{i}" for i in range(c + 1)), "gain"]]
+
+
+def get_backward_extrema(
+    df: pd.DataFrame, features: pd.DataFrame, c: int = 6, w: int = 5
+) -> pd.DataFrame:
+    """Keep dated feature rows and append the anchor and backward window extrema."""
+    if c < 0 or w < 1:
+        raise ValueError("c must be nonnegative and w must be positive")
+
+    result = features.loc[features["open_time"].notna()].copy()
+    anchors = pd.Index(df["open_time"]).get_indexer(result["open_time"])
+    prices = df[_OHLC].to_numpy(dtype=np.float64, na_value=np.nan)
+    has_time = df["open_time"].notna().to_numpy()
+    span = c * w + 1
+    offsets = np.arange(span)
+    highs = np.full((len(result), c + 1), np.nan)
+    lows = np.full_like(highs, np.nan)
+    batch_size = max(1, 262_144 // span)
+
+    for start in range(0, len(result), batch_size):
+        batch = anchors[start:start + batch_size]
+        matched = batch >= 0
+        positions = batch[matched, None] - offsets
+        rows = start + np.flatnonzero(matched)
+        indices = positions.clip(min=0)
+        relative = prices[indices] - prices[indices[:, :1], 3:4]
+        missing = np.isnan(relative)
+        relative[missing] = 0
+        cumulative = np.cumsum(relative, axis=1, out=relative)
+        cumulative[missing] = np.nan
+
+        highs[rows, 0] = -cumulative[:, 0, 1]
+        lows[rows, 0] = -cumulative[:, 0, 2]
+        blocks = cumulative[:, 1:].reshape(len(rows), c, w, len(_OHLC))
+        endpoints = indices[:, w::w]
+        valid = np.isfinite(blocks).all(axis=(2, 3))
+        valid &= (positions[:, w::w] >= 0) & has_time[endpoints]
+        highs[rows, 1:] = np.where(valid, -blocks[..., 1].max(axis=2), np.nan)
+        lows[rows, 1:] = np.where(valid, -blocks[..., 2].min(axis=2), np.nan)
+
+    for window in range(c + 1):
+        result[f"high_{window}"] = highs[:, window]
+    for window in range(c + 1):
+        result[f"low_{window}"] = lows[:, window]
+    return result
