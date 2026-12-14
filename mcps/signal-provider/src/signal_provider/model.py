@@ -52,7 +52,12 @@ def nearest_three(model: Pipeline, row: dict[str, float]) -> list[dict]:
     distances, indices = regressor.kneighbors(scaled, n_neighbors=3)
     # The pinned sklearn regressor stores the fitted targets in training order.
     return [
-        {"index": int(i), "distance": float(d), "log10_pain": float(regressor._y[i])}
+        {
+            "index": int(i),
+            "distance": float(d),
+            "log10_pain": float(regressor._y[i]),
+            "pain": 10 ** float(regressor._y[i]),
+        }
         for i, d in zip(indices[0], distances[0], strict=True)
     ]
 

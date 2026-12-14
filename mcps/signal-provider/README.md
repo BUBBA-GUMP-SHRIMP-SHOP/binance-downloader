@@ -84,21 +84,53 @@ with the notebook training cell. For Docker also mount the evaluation file at
 buckets for both axes, and probabilities with actual rows and predicted columns.
 Empty buckets remain present.
 
-In `wait`, each successful poll uses the saved five-neighbor prediction for the decision.
-The three nearest neighbors remain available for inspection. A prediction
-strictly above `log10(2.0)` (raw pain magnitude above 2.0) sets `signal` to
-`CALL` in `get_latest_knn()` and switches to `holdCall`. Equality or lower
-produces `noop`. All targets in the current fitted model exceed this threshold,
-so the next successful poll in `wait` will trigger a CALL.
+## Simulated purchase and sale
 
-## Monitoring a CALL
+Each observation uses the same Binance snapshot for the latest raw BTCUSDT
+close (`price`) and model features. No orders are placed. A manual transition
+also fetches a fresh snapshot and fails without changing state if unavailable.
 
-`get_prediction_trajectory()` returns `points` in chronological order for the
-current hold. The automatic CALL supplies the first point. Each subsequent
-successful poll records the UTC observation time, group opening time in
-milliseconds and predicted log10 pain. The opening time can repeat across polls.
-A manual CALL starts with an empty trajectory.
+In `wait`, `predicted_kpi` compares the current prediction against the three
+live neighbors. CALL requires it to fall strictly below 90% of the previous
+predicted KPI. The first poll sets a baseline. CALL enters `holdCall` and
+records the price, UTC observation date, prediction, predicted KPI and a copy
+of all three neighbors and distances. The timestamp is the observation time,
+not the candle opening time or an exchange fill.
 
-While holding, the latest action is `noop` after the initial CALL. No automatic
-SELL rule is configured. Calling `transition(event="sell")` clears the in-memory
-trajectory and returns to `wait` for the next scheduled poll.
+During the hold, `actual_pain` is the current percentage drop from purchase,
+floored at zero. It falls on recovery. The entry observation starts at zero.
+The trailing KPI compares that pain with the original three neighbors.
+The first value initializes `kpi_threshold`, which follows the running minimum.
+A strict rise above that minimum triggers SELL and returns to `wait`.
+The SELL frame retains the purchase details and threshold. The next wait
+comparison uses the SELL observation's predicted KPI as its baseline.
+
+`get_prediction_trajectory()` returns the current hold's observations in
+chronological order. SELL clears the trajectory. `get_latest_knn()` and the
+WebSocket report both current and purchase values, including
+`purchase_price`, `purchase_date`, `purchase_predicted_pain`,
+`purchase_predicted_kpi` and `purchase_neighbors`. These fields and
+`actual_pain` are null outside a purchase. Restarting clears in-memory state.
+
+## Recommendation WebSocket
+
+Connect to `ws://127.0.0.1:9102/ws` with the Docker HTTP transport.
+The stream is read-only. Local browser origins and clients without an Origin
+header are supported. Each frame is one JSON object. A new connection
+receives the latest event with `replay: true`, if available. Each successful
+poll and manual action emits a new frame, including `noop`. Slow subscribers
+may be disconnected.
+
+`pain` remains an alias for the current `predicted_pain`. Neighbor pain and
+predicted pain are raw magnitudes obtained by raising 10 to the log10 value.
+The model and confusion matrix retain log10 units. The following formulas
+apply to the corresponding fields in each message.
+
+```python
+predicted_kpi = sqrt(sum(abs(n["pain"] - predicted_pain) * n["distance"] for n in neighbors))
+if purchase_price is None:
+    kpi = predicted_kpi
+else:
+    actual_pain = max(0, 100 * (purchase_price - price) / purchase_price)
+    kpi = sqrt(sum(abs(n["pain"] - actual_pain) * n["distance"] for n in purchase_neighbors))
+```

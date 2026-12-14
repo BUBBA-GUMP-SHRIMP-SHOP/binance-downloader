@@ -52,3 +52,5 @@ holdout file under `notebooks/models` are mounted read-only. Restart the MCP
 container after replacing those files.
 
 Stop only this stack with `docker compose -f docker/signal-compose.yaml down`.
+
+The read-only recommendation WebSocket is at `ws://127.0.0.1:9102/ws`.

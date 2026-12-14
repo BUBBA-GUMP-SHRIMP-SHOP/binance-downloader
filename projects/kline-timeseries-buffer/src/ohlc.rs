@@ -39,6 +39,11 @@ impl TryFrom<KlineSummary> for Ohlc {
     }
 }
 
+pub struct Snapshot {
+    pub candles: Vec<Ohlc>,
+    pub price: f64,
+}
+
 /// Return newest-first groups of symmetric one-minute GAIN percentages.
 /// Each field compares to its previous value, then the latest close gain
 /// is subtracted in percentage points. The newest candle may still be forming.
@@ -46,10 +51,13 @@ pub fn query_binance_ohlc(
     symbol: &str,
     groups: usize,
     minutes_per_group: usize,
-) -> anyhow::Result<Vec<Ohlc>> {
+) -> anyhow::Result<Snapshot> {
     let limit = query_limit(groups, minutes_per_group)?;
     let candles = fetch_candles(symbol, limit)?;
-    aggregate(&candles, minutes_per_group)
+    Ok(Snapshot {
+        price: candles.last().context("missing latest price")?.close,
+        candles: aggregate(&candles, minutes_per_group)?,
+    })
 }
 
 // Include the current group at index zero in addition to the requested history.

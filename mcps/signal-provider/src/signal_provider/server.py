@@ -1,10 +1,11 @@
 import asyncio
 import json
 import logging
+from math import isfinite
 import os
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
 import httpx
 
@@ -13,23 +14,37 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 
 from .machine import Event, SignalMachine
 from .model import PainMatrix
+from .recommendations import Recommendations
 
 
-class PollResult(TypedDict):
-    status: str
-    updated_at: NotRequired[str]
-    open_time: NotRequired[int]
-    neighbors: NotRequired[list[dict[str, int | float]]]
-    message: NotRequired[str]
-    predicted_log10_pain: NotRequired[float]
-    action: NotRequired[str]
-    signal: NotRequired[str]
+class Decision(TypedDict, total=False):
+    signal: str
+    action: str
+    state: str
 
 
-class PredictionPoint(TypedDict):
+class PredictionPoint(TypedDict, total=False):
+    kpi: float
+    kpi_threshold: float | None
+    actual_pain: float | None
+    predicted_pain: float
     updated_at: str
     open_time: int
+    price: float
+    pain: float
     predicted_log10_pain: float
+    predicted_kpi: float
+    purchase_predicted_kpi: float | None
+    purchase_neighbors: list[dict[str, int | float]] | None
+    purchase_price: float | None
+    purchase_date: str | None
+    purchase_predicted_pain: float | None
+
+
+class PollResult(Decision, PredictionPoint, total=False):
+    status: str
+    neighbors: list[dict[str, int | float]]
+    message: str
 
 
 class Trajectory(TypedDict):
@@ -39,54 +54,62 @@ class Trajectory(TypedDict):
 class Status(TypedDict):
     state: str
     allowed_events: list[str]
+    kpi_threshold: float | None
 
 
 @asynccontextmanager
-async def create_server():
+async def create_server(recommendations: Recommendations | None = None):
+    recommendations = recommendations or Recommendations()
     machine = SignalMachine()
     latest = {"status": "pending"}
     points: list[PredictionPoint] = []
-    generation = 0
+    observation_lock = asyncio.Lock()
+
+    async def observe(event: Event | None = None):
+        nonlocal latest
+        async with observation_lock:
+            if event is not None and event not in machine.allowed_events:
+                raise ValueError(f"Event {event!r} is invalid in state {machine.state!r}")
+            async with asyncio.timeout(10):
+                payload = await timeseries("BTCUSDT", 6, 5, "low")
+            header, data = payload.splitlines()
+            metadata = json.loads(header)
+            price = float(metadata["price"])
+            if not isfinite(price) or price <= 0:
+                raise ValueError("Invalid BTCUSDT price")
+            open_time = metadata["series"][0][0]
+            updated_at = datetime.now(timezone.utc).isoformat()
+            row = json.loads(data)
+            neighbors = machine.neighbors(row)
+            predicted = machine.predict_knn(row)
+            point, action = machine.observe(price, updated_at, predicted, neighbors, event)
+            point["open_time"] = open_time
+            if machine.state == "holdCall":
+                points.append(point)
+            elif action == "sell":
+                points.clear()
+            latest = {
+                "signal": action.upper(),
+                "action": action,
+                "state": machine.state,
+                **point,
+                "status": "ready",
+                "neighbors": neighbors,
+            }
+            recommendations.publish(action, machine.state, "manual" if event else "model", latest)
+            if action != "noop":
+                logging.info("%s at %s, price %s, KPI %s", action.upper(), updated_at, price, point["kpi"])
 
     async def poll():
         nonlocal latest
         loop = asyncio.get_running_loop()
         while True:
-            cycle = generation
             deadline = loop.time() + 10
             try:
-                async with asyncio.timeout(10):
-                    payload = await timeseries("BTCUSDT", 6, 5, "low")
-                # Discard a request spanning a manual state change.
-                if cycle != generation:
-                    await asyncio.sleep(max(0, deadline - loop.time()))
-                    continue
-                header, data = payload.splitlines()
-                row = json.loads(data)
-                open_time = json.loads(header)["series"][0][0]
-                neighbors = machine.neighbors(row)
-                predicted = machine.predict_knn(row)
-                action = machine.decide(predicted) if machine.state == "wait" else "noop"
-                point = PredictionPoint(
-                    updated_at=datetime.now(timezone.utc).isoformat(),
-                    open_time=open_time,
-                    predicted_log10_pain=predicted,
-                )
-                if machine.state == "holdCall":
-                    points.append(point)
-                latest = {
-                    "status": "ready",
-                    **point,
-                    "action": action,
-                    "neighbors": neighbors,
-                }
-                if action == "call":
-                    latest["signal"] = "CALL"
-                    logging.info("CALL at %s, predicted log10 pain %s", open_time, predicted)
+                await observe()
             except Exception:
                 logging.exception("KNN poll failed")
-                if cycle == generation:
-                    latest = {"status": "error", "message": "KNN poll failed, retrying"}
+                latest = {"status": "error", "message": "KNN poll failed, retrying"}
             await asyncio.sleep(max(0, deadline - loop.time()))
 
     mcp = MCPServer("signal-provider")
@@ -125,7 +148,11 @@ async def create_server():
         return await timeseries("BTCUSDT", 10, 5, "all")
 
     def status() -> Status:
-        return {"state": machine.state, "allowed_events": machine.allowed_events}
+        return {
+            "state": machine.state,
+            "allowed_events": machine.allowed_events,
+            "kpi_threshold": machine.kpi_threshold,
+        }
 
     @mcp.tool()
     async def predict_knn(row: dict[str, float]) -> float:
@@ -158,16 +185,10 @@ async def create_server():
     @mcp.tool()
     async def transition(event: Event) -> Status:
         """Apply one signal event. Invalid events leave the state unchanged."""
-        nonlocal generation, latest
-        previous = machine.state
         try:
-            machine.transition(event)
-        except ValueError as exc:
-            raise ToolError(str(exc)) from exc
-        if machine.state != previous:
-            generation += 1
-            points.clear()
-            latest = {"status": "pending"}
+            await observe(event)
+        except (ValueError, KeyError, TimeoutError, ResourceError) as exc:
+            raise ToolError(f"Cannot apply {event}: {exc}") from exc
         return status()
 
     # One poller for the entire process, shared by all HTTP requests.

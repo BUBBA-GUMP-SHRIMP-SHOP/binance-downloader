@@ -47,7 +47,7 @@ async fn query_binance_ohlc(
     }
 
     // The Binance client performs blocking HTTP requests.
-    let candles =
+    let snapshot =
         task::spawn_blocking(move || ohlc::query_binance_ohlc(&symbol, groups, minutes_per_group))
             .await
             .map_err(|_| Status::InternalServerError)?
@@ -55,8 +55,14 @@ async fn query_binance_ohlc(
                 eprintln!("OHLC query failed: {error:#}");
                 Status::BadGateway
             })?;
-    let body = jsonl(&candles, &columns, groups, minutes_per_group)
-        .map_err(|_| Status::InternalServerError)?;
+    let body = jsonl(
+        &snapshot.candles,
+        &columns,
+        groups,
+        minutes_per_group,
+        snapshot.price,
+    )
+    .map_err(|_| Status::InternalServerError)?;
     Ok((ContentType::new("application", "x-ndjson"), body))
 }
 
@@ -65,18 +71,21 @@ fn jsonl(
     columns: &Columns,
     groups: usize,
     minutes_per_group: usize,
+    price: f64,
 ) -> serde_json::Result<Vec<u8>> {
     let mut body = Vec::new();
     if columns.meta {
         #[derive(serde::Serialize)]
         struct Metadata {
             meta: bool,
+            price: f64,
             series: Vec<(u64, f64)>,
             groups: usize,
             minutes_per_group: usize,
         }
         let metadata = Metadata {
             meta: true,
+            price,
             series: candles
                 .iter()
                 // Match the first indexed field, or use close for full candles.
@@ -135,7 +144,8 @@ mod tests {
             low: -1.,
             close: 0.,
         });
-        let body = String::from_utf8(jsonl(&candles, &Columns::default(), 1, 5).unwrap()).unwrap();
+        let body =
+            String::from_utf8(jsonl(&candles, &Columns::default(), 1, 5, 123.45).unwrap()).unwrap();
         assert!(body.ends_with('\n'));
         let timestamps: Vec<_> = body
             .lines()
@@ -187,17 +197,20 @@ mod tests {
                 1.,
             ),
         ] {
-            let body = String::from_utf8(jsonl(&candles, &columns, 1, 5).unwrap()).unwrap();
+            let body = String::from_utf8(jsonl(&candles, &columns, 1, 5, 123.45).unwrap()).unwrap();
             let (header, data) = body.split_once('\n').unwrap();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(header).unwrap(),
-                serde_json::json!({"meta":true,"series":[[600000,expected],[300000,expected]],"groups":1,"minutes_per_group":5})
+                serde_json::json!({"meta":true,"price":123.45,"series":[[600000,expected],[300000,expected]],"groups":1,"minutes_per_group":5})
             );
             let plain = Columns {
                 meta: false,
                 ..columns
             };
-            assert_eq!(data.as_bytes(), jsonl(&candles, &plain, 1, 5).unwrap());
+            assert_eq!(
+                data.as_bytes(),
+                jsonl(&candles, &plain, 1, 5, 123.45).unwrap()
+            );
         }
     }
 
@@ -215,7 +228,7 @@ mod tests {
             close: true,
             ..Default::default()
         };
-        let body = jsonl(&candles, &columns, 2, 5).unwrap();
+        let body = jsonl(&candles, &columns, 2, 5, 123.45).unwrap();
         assert_eq!(body.last(), Some(&b'\n'));
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
