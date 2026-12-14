@@ -1,3 +1,6 @@
+from pathlib import Path
+
+import joblib
 import pandas as pd
 import numpy as np
 
@@ -60,3 +63,28 @@ def train_knn_regressor(df):
         "y_test": y_test
     }
 
+
+
+DEFAULT_MODEL = Path("models/btcusdt-knn-n6-m4-w5.joblib")
+
+
+def save_knn_regressor(regressor, path=DEFAULT_MODEL):
+    """Persist the fitted scaler and regressor together, excluding evaluation data."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(regressor, path, compress=3)
+
+
+def load_knn_regressor(path=DEFAULT_MODEL):
+    """Load a trusted pipeline using the same scikit-learn environment as training."""
+    return joblib.load(path)
+
+
+def save_knn_holdout(result, path=DEFAULT_MODEL):
+    """Save evaluation data and bucket boundaries for the signal provider."""
+    np.savez_compressed(
+        Path(path).with_suffix(".holdout.npz"),
+        features=result["X_test"].to_numpy(),
+        actual=result["y_test"].to_numpy(),
+        edges=PAIN_EDGES,
+    )

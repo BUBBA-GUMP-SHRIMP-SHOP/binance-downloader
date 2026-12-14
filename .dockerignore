@@ -11,3 +11,9 @@ target/release/*
 .agents
 .vscode
 .trunk
+
+.venv
+.mypy_cache
+data
+notebooks
+mcps

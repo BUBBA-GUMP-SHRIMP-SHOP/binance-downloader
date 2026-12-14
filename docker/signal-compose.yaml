@@ -1,0 +1,29 @@
+name: signal
+services:
+  kline-timeseries-provider:
+    image: kline-timeseries-provider:latest
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.timeseries
+    ports:
+      - "${SIGNAL_TIMESERIES_BIND:-127.0.0.2}:9002:8000"
+    environment:
+      ROCKET_ADDRESS: 0.0.0.0
+      ROCKET_PORT: "8000"
+    restart: always
+
+  signal-provider-mcp:
+    image: signal-provider-mcp:latest
+    build:
+      context: ../mcps/signal-provider
+    command: ["--transport", "streamable-http"]
+    ports:
+      - "127.0.0.1:9102:8000"
+    depends_on:
+      - kline-timeseries-provider
+    environment:
+      KLINE_TIMESERIES_PROVIDER_BASE_URL: http://kline-timeseries-provider:8000
+      SIGNAL_KNN_MODEL_PATH: /app/models/btcusdt-knn-n6-m4-w5.joblib
+    volumes:
+      - ../notebooks/models:/app/models:ro
+    restart: always

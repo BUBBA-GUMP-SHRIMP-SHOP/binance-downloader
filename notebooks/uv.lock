@@ -504,6 +504,7 @@ name = "kline-opportunity-extractor"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "joblib" },
     { name = "matplotlib" },
     { name = "mypy" },
     { name = "numpy" },
@@ -520,6 +521,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "joblib", specifier = ">=1.6.0" },
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "mypy", specifier = ">=2.4.1" },
     { name = "numpy", specifier = ">=2.5.5" },
