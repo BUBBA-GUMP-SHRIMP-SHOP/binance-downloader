@@ -1,4 +1,4 @@
-use crate::gain;
+use kline_gain::gain;
 use rocket::serde::Serialize;
 use rocket::tokio::{
     io::{AsyncRead, ReadBuf},
@@ -90,7 +90,7 @@ fn gain_row(former: &KlineJson, later: &KlineJson) -> io::Result<Vec<u8>> {
         volume: Option<f64>,
     }
     let calculate = |former: &serde_json::Number, later: &serde_json::Number| {
-        gain::gain(former.as_f64()?, later.as_f64()?)
+        gain(former.as_f64()?, later.as_f64()?)
     };
     let row = GainRow {
         open_time: former.open_time,

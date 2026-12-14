@@ -5,7 +5,7 @@
 /// `100 * (1 - 1/r)` for r < 1. Equal nonnegative values return zero.
 /// Results are truncated toward zero to five decimal places.
 /// Undefined or non-finite results return None (serialized as JSON null).
-pub(crate) fn gain(former: f64, later: f64) -> Option<f64> {
+pub fn gain(former: f64, later: f64) -> Option<f64> {
     if !former.is_finite() || !later.is_finite() || former < 0.0 || later < 0.0 {
         return None;
     }

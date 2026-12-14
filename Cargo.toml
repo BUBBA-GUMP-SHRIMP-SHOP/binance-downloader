@@ -2,5 +2,7 @@
 resolver = "3"
 members = ["projects/archive",
     "projects/binance-downloader", "projects/kline-retriever",
+    "projects/kline-gain",
     "projects/kline-web-provider",
+    "projects/kline-timeseries-buffer"
 ]

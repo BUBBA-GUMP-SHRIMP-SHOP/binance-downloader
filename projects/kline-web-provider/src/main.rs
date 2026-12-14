@@ -1,4 +1,3 @@
-mod gain;
 mod rapido;
 mod streaming;
 

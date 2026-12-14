@@ -1,0 +1,11 @@
+[package]
+name = "kline-timeseries-buffer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kline-gain = { path = "../kline-gain" }
+anyhow = "1.0.105"
+binance = "0.21.4"
+rocket = { version = "0.5.4", features = ["json"] }
+serde = { version = "1.0.230", features = ["derive"] }
