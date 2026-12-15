@@ -28,9 +28,18 @@ def pain_bucket_codes(pain):
 
 def pain_confusion_matrix(actual, predicted):
     """Joint probabilities for continuous log10 pain pairs, excluding missing pairs."""
+    return _log_confusion_matrix(actual, predicted, "pain")
+
+
+def gain_confusion_matrix(actual, predicted):
+    """Joint probabilities for log10 gain pairs using the same buckets as pain."""
+    return _log_confusion_matrix(actual, predicted, "gain")
+
+
+def _log_confusion_matrix(actual, predicted, metric):
     pairs = pd.DataFrame({"Actual": np.asarray(actual), "Predicted": np.asarray(predicted)}).dropna()
-    if pairs.empty or not np.isfinite(pairs).all().all() or (pairs < 0).any().any():
-        raise ValueError("Expected finite, nonnegative log10 pain pairs")
+    if pairs.empty or not np.isfinite(pairs).all().all() or (pairs < PAIN_EDGES[0]).any().any():
+        raise ValueError(f"Expected finite log10 {metric} pairs at or above {PAIN_EDGES[0]}")
     pairs = pairs.apply(pain_bucket_codes)
     labels = range(len(PAIN_BUCKETS))
     probabilities = confusion_matrix(
@@ -43,10 +52,10 @@ def pain_confusion_matrix(actual, predicted):
     )
 
 
-def train_knn_regressor(df):
+def _train_knn_regressor(df, target, features):
     """Fit on raw signed pain and return a regressor predicting log10 pain."""
-    y = correct_pain(df["pain"]).dropna()
-    X = df.loc[y.index, ["low_0", "low_1", "low_2", "low_3", "low_4", "low_5", "low_6"]]
+    y = df.dropna()
+    X = df.loc[y.index, features]
 
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, random_state=42
@@ -62,7 +71,13 @@ def train_knn_regressor(df):
         "X_test": X_test,
         "y_test": y_test
     }
-
+def train_knn_regressor(df):
+    return _train_knn_regressor(
+        df,
+        target=["pain", "gain"],
+        features=["low_0", "low_1", "low_2", "low_3", "low_4", "low_5", "low_6"]
+        + ["high_0", "high_1", "high_2", "high_3", "high_4", "high_5", "high_6"]
+    )
 
 
 DEFAULT_MODEL = Path("models/btcusdt-knn-n6-m4-w5.joblib")

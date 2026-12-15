@@ -12,7 +12,18 @@ from kline_opportunity_extractor.knn import (
     correct_pain,
     pain_bucket_codes,
     pain_confusion_matrix,
+    gain_confusion_matrix,
 )
+
+
+class GainTests(unittest.TestCase):
+    def test_gain_joint_probabilities(self):
+        matrix = gain_confusion_matrix([0.31, 0.4, np.nan], [0.4, 2.5, 0.32])
+        expected = np.zeros((5, 5))
+        expected[0, 1] = expected[1, 4] = 0.5
+        np.testing.assert_allclose(matrix, expected)
+        self.assertEqual(matrix.index.name, "Actual")
+        self.assertEqual(matrix.columns.name, "Predicted")
 
 
 class PainTests(unittest.TestCase):

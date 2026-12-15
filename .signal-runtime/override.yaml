@@ -1,0 +1,4 @@
+services:
+  signal-provider-mcp:
+    volumes:
+      - ../.signal-runtime/notebooks/models:/app/models:ro

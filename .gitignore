@@ -5,3 +5,5 @@
 /notebooks/.venv/
 *.pyc
 __pycache__/
+*.joblib
+*.npz
