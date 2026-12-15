@@ -63,19 +63,22 @@ class SignalMachineTests(unittest.TestCase):
         self.assertEqual(distances, sorted(distances))
         self.assertTrue(all(n["log10_pain"] >= 0.3 for n in neighbors))
 
-    def test_strict_call_threshold(self):
+    def test_call_requires_all_three_log_pains_strictly_above_prediction(self):
         machine = SignalMachine()
-        self.assertEqual(machine.decide(1.0), "noop")
-        self.assertEqual(machine.decide(0.9), "noop")
-        self.assertEqual(machine.decide(0.85), "noop")
-        self.assertEqual(machine.decide(0.6), "call")
-        self.assertEqual(machine.kpi_threshold, 0.6)
+        for low in (0.2, 0.3):
+            for i in range(3):
+                neighbors = [{"distance": 1, "log10_pain": 0.4} for _ in range(3)]
+                neighbors[i]["log10_pain"] = low
+                _, action = machine.observe(100, "wait", 0.3, neighbors)
+                self.assertEqual(action, "noop")
+                self.assertEqual(machine.state, "wait")
+
+        neighbors = [{"distance": 1, "log10_pain": 0.4}] * 3
+        _, action = machine.observe(100, "entry", 0.3, neighbors)
+        self.assertEqual(action, "call")
         self.assertEqual(machine.state, "holdCall")
-        self.assertEqual(machine.decide(0.3), "noop")
-        self.assertEqual(machine.kpi_threshold, 0.3)
-        self.assertEqual(machine.decide(0.31), "sell")
-        self.assertEqual(machine.decide(0.2), "call")
-        self.assertEqual(machine.kpi_threshold, 0.2)
+        _, action = machine.observe(100, "hold", 0.3, neighbors)
+        self.assertEqual(action, "noop")
 
     def test_pain_matrix(self):
         matrix = SignalMachine().pain_matrix
@@ -86,18 +89,34 @@ class SignalMachineTests(unittest.TestCase):
         self.assertTrue(all(len(row) == 5 for row in rows))
         self.assertAlmostEqual(sum(map(sum, rows)), 1.0)
 
-    def test_trailing_threshold_falls_and_sells_on_first_increase(self):
+    def test_ten_total_declines_after_strict_outperformance(self):
         machine = SignalMachine()
-        machine.decide(1.0)
-        machine.transition("call")
-        self.assertEqual(machine.kpi_threshold, 1.0)
-        for kpi in (0.95, 0.95, 0.94):
-            self.assertEqual(machine.decide(kpi), "noop")
-            self.assertEqual(machine.kpi_threshold, kpi)
-        self.assertEqual(machine.decide(0.941), "sell")
+        neighbors = [{"distance": 1, "log10_pain": log10(3)}] * 3
+
+        def sample(price):
+            # Subsequent predictions must not move the entry target.
+            return machine.observe(price, "later", log10(9), neighbors)
+
+        machine.observe(100, "entry", log10(2), neighbors)
+        for price in (98, 99, 100):
+            point, action = sample(price)
+            self.assertFalse(point["tracking"])
+            self.assertEqual(point["declines_remaining"], 10)
+            self.assertEqual(action, "noop")
+        for remaining in range(10, 0, -1):
+            for price in (97, 97):
+                point, action = sample(price)
+                self.assertTrue(point["tracking"])
+                self.assertEqual(point["declines_remaining"], remaining)
+                self.assertEqual(action, "noop")
+            point, action = sample(99)
+            self.assertEqual(point["declines_remaining"], remaining - 1)
+            self.assertEqual(action, "sell" if remaining == 1 else "noop")
         self.assertEqual(machine.state, "wait")
-        self.assertIsNone(machine.kpi_threshold)
-        self.assertEqual(machine.previous_kpi, 0.941)
+        self.assertIsNone(machine.purchase)
+        point, _ = machine.observe(100, "next", 0.0, neighbors)
+        self.assertEqual(point["declines_remaining"], 10)
+        self.assertFalse(point["tracking"])
 
     def test_purchase_tracks_actual_pain_and_freezes_prediction_until_sell(self):
         machine = SignalMachine()
@@ -105,7 +124,6 @@ class SignalMachineTests(unittest.TestCase):
             neighbors = [{"distance": distance, "log10_pain": log10(3)}] * 3
             return machine.observe(price, date, log10(prediction), neighbors, event)
 
-        sample(102, "before", 2, 1)
         entry, action = sample(100, "entry", 2, 0.25)
         self.assertEqual(action, "call")
         self.assertEqual(entry["actual_pain"], 0)
@@ -114,7 +132,7 @@ class SignalMachineTests(unittest.TestCase):
         self.assertAlmostEqual(low["kpi"], (3 * 0.25) ** 0.5)
         self.assertEqual(low["actual_pain"], 2)
         self.assertAlmostEqual(low["predicted_pain"], 6)
-        sale, action = sample(101, "sale", 3, 0.3)
+        sale, action = sample(101, "sale", 3, 0.3, "sell")
         self.assertEqual(action, "sell")
         self.assertEqual(sale["purchase_neighbors"], entry["purchase_neighbors"])
         self.assertAlmostEqual(sale["kpi"], (3 * 3 * 0.25) ** 0.5)

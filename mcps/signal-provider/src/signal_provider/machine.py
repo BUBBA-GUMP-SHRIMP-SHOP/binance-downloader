@@ -4,7 +4,6 @@ from typing import Literal
 from .recommendations import calculate_kpi, weighted_kpi
 from .model import load_model, nearest_three, pain_matrix, predict
 
-CALL_KPI_RATIO = 0.9
 type Event = Literal["noop", "call", "sell"]
 
 _TRANSITIONS = {
@@ -21,6 +20,17 @@ class Purchase:
     predicted_log10_pain: float
     neighbors: list[dict]
     predicted_kpi: float
+    tracking: bool = False
+    declines_remaining: int = 10
+    previous_pain: float = 0.0
+
+    def track(self, pain: float) -> None:
+        if self.tracking:
+            if pain < self.previous_pain:
+                self.declines_remaining -= 1
+        elif pain > 10 ** self.predicted_log10_pain:
+            self.tracking = True
+        self.previous_pain = pain
 
     def actual_pain(self, price: float) -> float:
         return max(0.0, 100 * (self.price - price) / self.price)
@@ -29,8 +39,6 @@ class Purchase:
 class SignalMachine:
     def __init__(self) -> None:
         self._state = "enter"
-        self.previous_kpi: float | None = None
-        self.kpi_threshold: float | None = None
         self.purchase: Purchase | None = None
         self._model = load_model()
         self.pain_matrix = pain_matrix(self._model)
@@ -40,35 +48,35 @@ class SignalMachine:
         self, price: float, date: str, predicted: float, neighbors: list[dict],
         event: Event | None = None,
     ) -> tuple[dict, Event]:
-        """Use live estimates for entry and a fixed neighbor set for exit."""
+        """Track each hold against the prediction captured at CALL."""
         if not isfinite(price) or price <= 0:
             raise ValueError("Invalid purchase observation price")
         predicted_kpi = calculate_kpi(predicted, neighbors)
         if predicted_kpi is None or not isfinite(predicted_kpi):
             raise ValueError("Expected three neighbors with finite KPI")
+        if event is not None and event not in self.allowed_events:
+            raise ValueError(f"Event {event!r} is invalid in state {self.state!r}")
         purchase = self.purchase
-        kpi = (weighted_kpi(purchase.actual_pain(price), purchase.neighbors)
-               if purchase else predicted_kpi)
-        previous_threshold = self.kpi_threshold
-        if event is None:
-            action = self.decide(kpi)
-        else:
-            self.transition(event)
-            action = event
+        action: Event = event or "noop"
+        if purchase:
+            purchase.track(purchase.actual_pain(price))
+            if purchase.declines_remaining == 0:
+                action = "sell"
+        elif event is None and all(n["log10_pain"] > predicted for n in neighbors):
+            action = "call"
 
+        self.transition(action)
         if action == "call":
             purchase = Purchase(price, date, predicted, [n.copy() for n in neighbors], predicted_kpi)
             self.purchase = purchase
-            # Start the trailing minimum on the same scale used for future holds.
-            kpi = weighted_kpi(0.0, purchase.neighbors)
-            self.kpi_threshold = kpi
-        # The next wait decision must compare two prediction-based KPIs.
-        self.previous_kpi = predicted_kpi
+        kpi = (weighted_kpi(purchase.previous_pain, purchase.neighbors)
+               if purchase else predicted_kpi)
         predicted_pain = 10 ** predicted
         return {
             "kpi": kpi,
-            "kpi_threshold": previous_threshold if action == "sell" else self.kpi_threshold,
-            "actual_pain": purchase.actual_pain(price) if purchase else None,
+            "tracking": purchase.tracking if purchase else False,
+            "declines_remaining": purchase.declines_remaining if purchase else None,
+            "actual_pain": purchase.previous_pain if purchase else None,
             "predicted_pain": predicted_pain,
             "updated_at": date,
             "price": price,
@@ -81,23 +89,6 @@ class SignalMachine:
             "purchase_predicted_kpi": purchase.predicted_kpi if purchase else None,
             "purchase_neighbors": purchase.neighbors if purchase else None,
         }, action
-
-    def decide(self, kpi: float) -> Event:
-        if not isfinite(kpi) or kpi < 0:
-            raise ValueError("KPI must be finite and nonnegative")
-        action: Event = "noop"
-        if self.state == "wait":
-            if self.previous_kpi is not None and kpi < CALL_KPI_RATIO * self.previous_kpi:
-                action = "call"
-        elif self.kpi_threshold is not None and kpi > self.kpi_threshold:
-            action = "sell"
-        else:
-            # A manual CALL before the first sample starts tracking here.
-            self.kpi_threshold = kpi
-
-        self.previous_kpi = kpi
-        self.transition(action)
-        return action
 
     def neighbors(self, row: dict[str, float]) -> list[dict]:
         return nearest_three(self._model, row)
@@ -117,10 +108,7 @@ class SignalMachine:
         transitions = _TRANSITIONS[self._state]
         if event not in transitions:
             raise ValueError(f"Event {event!r} is invalid in state {self._state!r}")
-        if event == "call":
-            self.kpi_threshold = self.previous_kpi
-        elif event == "sell":
+        if event == "sell":
             self.purchase = None
-            self.kpi_threshold = None
         self._state = transitions[event]
         return self._state

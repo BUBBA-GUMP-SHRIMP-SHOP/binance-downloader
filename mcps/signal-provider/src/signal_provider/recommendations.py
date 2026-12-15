@@ -27,15 +27,23 @@ class Recommendations:
         self._latest: dict | None = None
         self._listeners: set[asyncio.Queue] = set()
 
-    def publish(self, action: str, state: str, source: str, observation: dict) -> None:
+    def publish(self, observation: dict) -> None:
         self._latest = {
-            "signal": action.upper(),
-            "action": action,
-            "state": state,
-            **observation,
-            "source": source,
-            "timestamp": observation["updated_at"],
-            "replay": False,
+            "state": observation["state"],
+            "decision": observation["signal"],
+            "predicted_pain": observation["predicted_pain"],
+            "predicted_log10_pain": observation["predicted_log10_pain"],
+            "neighbors": observation["neighbors"][:3],
+            "price": observation["price"],
+            "updated_at": observation["updated_at"],
+            "purchase_price": observation["purchase_price"],
+            "purchase_date": observation["purchase_date"],
+            "purchase_predicted_pain": observation["purchase_predicted_pain"],
+            "actual_pain": observation["actual_pain"],
+            "tracking": observation["tracking"],
+            "declines_remaining": observation["declines_remaining"],
+            "hold_deadline": observation["hold_deadline"],
+            "sell_reason": observation["sell_reason"],
         }
         for queue in self._listeners.copy():
             if queue.full():
@@ -55,8 +63,8 @@ class Recommendations:
         await socket.accept()
         queue = asyncio.Queue(maxsize=32)
         self._listeners.add(queue)
-        if self._latest:
-            queue.put_nowait({**self._latest, "replay": True})
+        if self._latest is not None:
+            queue.put_nowait(self._latest)
 
         async def send():
             try:

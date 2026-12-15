@@ -90,41 +90,36 @@ Each observation uses the same Binance snapshot for the latest raw BTCUSDT
 close (`price`) and model features. No orders are placed. A manual transition
 also fetches a fresh snapshot and fails without changing state if unavailable.
 
-In `wait`, `predicted_kpi` compares the current prediction against the three
-live neighbors. CALL requires it to fall strictly below 90% of the previous
-predicted KPI. The first poll sets a baseline. CALL enters `holdCall` and
-records the price, UTC observation date, prediction, predicted KPI and a copy
+In `wait`, the server emits CALL and enters `holdCall` when all three nearest
+neighbors have `log10_pain` strictly greater than `predicted_log10_pain`.
+A tie or lower value produces NOOP. This applies from the first poll.
+CALL records the price, UTC observation date, prediction, predicted KPI and a copy
 of all three neighbors and distances. The timestamp is the observation time,
 not the candle opening time or an exchange fill.
 
 During the hold, `actual_pain` is the current percentage drop from purchase,
 floored at zero. It falls on recovery. The entry observation starts at zero.
-The trailing KPI compares that pain with the original three neighbors.
-The first value initializes `kpi_threshold`, which follows the running minimum.
-A strict rise above that minimum triggers SELL and returns to `wait`.
-The SELL frame retains the purchase details and threshold. The next wait
-comparison uses the SELL observation's predicted KPI as its baseline.
+Once actual pain strictly exceeds the raw prediction saved at CALL,
+`tracking` stays true for that hold. Each decrease from the previous observation
+uses one of ten allowances in `declines_remaining`. Flat and rising values
+leave the count unchanged. The tenth decline emits SELL and returns to `wait`.
+KPI values remain available for diagnostics.
+
+A separate timer emits SELL six minutes after CALL (one minute per group)
+if the hold is still open, even if the prediction was never exceeded or
+the feed stalls. A timer-driven SELL uses the last available observation
+and preserves its quote timestamp. SELL retains entry details in the result.
 
 `get_prediction_trajectory()` returns the current hold's observations in
-chronological order. SELL clears the trajectory. `get_latest_knn()` and the
-WebSocket report both current and purchase values, including
+chronological order. SELL clears the trajectory. `get_latest_knn()` reports both current and purchase values, including
 `purchase_price`, `purchase_date`, `purchase_predicted_pain`,
 `purchase_predicted_kpi` and `purchase_neighbors`. These fields and
 `actual_pain` are null outside a purchase. Restarting clears in-memory state.
 
-## Recommendation WebSocket
-
-Connect to `ws://127.0.0.1:9102/ws` with the Docker HTTP transport.
-The stream is read-only. Local browser origins and clients without an Origin
-header are supported. Each frame is one JSON object. A new connection
-receives the latest event with `replay: true`, if available. Each successful
-poll and manual action emits a new frame, including `noop`. Slow subscribers
-may be disconnected.
-
 `pain` remains an alias for the current `predicted_pain`. Neighbor pain and
 predicted pain are raw magnitudes obtained by raising 10 to the log10 value.
 The model and confusion matrix retain log10 units. The following formulas
-apply to the corresponding fields in each message.
+apply to the corresponding fields in `get_latest_knn()`.
 
 ```python
 predicted_kpi = sqrt(sum(abs(n["pain"] - predicted_pain) * n["distance"] for n in neighbors))
@@ -134,3 +129,21 @@ else:
     actual_pain = max(0, 100 * (purchase_price - price) / purchase_price)
     kpi = sqrt(sum(abs(n["pain"] - actual_pain) * n["distance"] for n in purchase_neighbors))
 ```
+
+## Recommendation WebSocket
+
+Connect to `ws://127.0.0.1:9102/ws` with the Docker HTTP transport.
+The stream is read-only. Local browser origins and clients without an Origin
+header are supported. Each successful poll or manual action sends
+`state`, `decision` (CALL, NOOP or SELL), `predicted_pain`, `predicted_log10_pain`
+and `neighbors`. The three nearest samples appear closest first, each with
+`index`, `distance`, `pain` and `log10_pain`. New connections receive the latest
+message immediately if available. Slow subscribers may be disconnected.
+
+Each frame also includes the latest observed `price` and UTC `updated_at`.
+CALL sets `purchase_price`, `purchase_date`, `purchase_predicted_pain` and
+`hold_deadline` (UTC, six minutes after entry). Follow `actual_pain`,
+`tracking` and `declines_remaining` during the hold. SELL retains these
+values and sets `sell_reason` to `timeout`, `buffer_exhausted` or `manual`.
+A timeout can reuse an older quote. Outside SELL, `sell_reason` is null.
+In an idle wait frame the hold fields are null and `tracking` is false.

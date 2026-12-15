@@ -23,56 +23,34 @@ class RecommendationTests(unittest.TestCase):
         self.assertIsNone(calculate_kpi(None, None))
         self.assertIsNone(calculate_kpi(0.4, neighbors[:2]))
 
-    def test_broadcast_replay_and_noop(self):
+    def test_recommendation_broadcast_and_replay(self):
         stream = Recommendations()
         app = Starlette(routes=[WebSocketRoute("/ws", stream.websocket)])
         with TestClient(app, base_url="http://localhost") as client:
             with client.websocket_connect("ws://localhost/ws") as first:
-                neighbors = [
-                    {"index": i, "distance": i / 10, "log10_pain": 0.4}
-                    for i in range(1, 4)
-                ]
-                def observation(prediction):
-                    return {
-                        "updated_at": "2026-12-15T12:00:00+00:00",
-                        "predicted_log10_pain": prediction,
-                        "pain": 10 ** prediction,
-                        "neighbors": neighbors,
-                        "kpi": calculate_kpi(prediction, neighbors),
-                    }
-
-                client.portal.call(stream.publish, "call", "holdCall", "model", observation(0.4))
-                event = first.receive_json()
-                self.assertEqual(event["neighbors"], neighbors)
-                self.assertEqual(event["kpi"], 0.0)
-                self.assertEqual(event["signal"], "CALL")
-                self.assertEqual(event["action"], "call")
-                self.assertAlmostEqual(event["pain"], 10 ** 0.4)
-                self.assertFalse(event["replay"])
+                neighbors = [{"index": i, "distance": i / 10} for i in range(4)]
+                hold = dict(
+                    price=100, updated_at="2026-12-15T02:37:07+00:00",
+                    purchase_price=100, purchase_date="2026-12-15T02:37:07+00:00",
+                    purchase_predicted_pain=1, actual_pain=0, tracking=False,
+                    declines_remaining=10, hold_deadline="2026-12-15T02:43:07+00:00",
+                    sell_reason=None,
+                )
+                observation = dict(**hold, state="holdCall", signal="CALL", predicted_pain=1,
+                                   predicted_log10_pain=0, neighbors=neighbors, kpi=42)
+                expected = dict(**hold, state="holdCall", decision="CALL", predicted_pain=1,
+                                predicted_log10_pain=0, neighbors=neighbors[:3])
+                client.portal.call(stream.publish, observation)
+                self.assertEqual(first.receive_json(), expected)
                 with client.websocket_connect("ws://localhost/ws") as second:
-                    self.assertEqual(second.receive_json(), {**event, "replay": True})
-                    for prediction in (0.32, 0.32, 0.45):
-                        neighbors = [dict(n, distance=n["distance"] + 0.01) for n in neighbors]
-                        client.portal.call(
-                            stream.publish, "noop", "holdCall", "model", observation(prediction)
-                        )
-                        update = first.receive_json()
-                        self.assertEqual(second.receive_json(), update)
-                        self.assertEqual(update["neighbors"], neighbors)
-                        self.assertEqual(update["signal"], "NOOP")
-                        self.assertEqual(update["action"], "noop")
-                        self.assertEqual(update["predicted_log10_pain"], prediction)
-                        self.assertAlmostEqual(update["pain"], 10 ** prediction)
-                        self.assertFalse(update["replay"])
-                    client.portal.call(stream.publish, "sell", "wait", "manual", observation(0.45))
-                    sale = first.receive_json()
-                    self.assertEqual(second.receive_json(), sale)
-                    self.assertEqual(sale["neighbors"], neighbors)
-                    self.assertEqual(sale["kpi"], update["kpi"])
-                    self.assertEqual(sale["signal"], "SELL")
-                    self.assertEqual(sale["state"], "wait")
-                    self.assertAlmostEqual(sale["pain"], 10 ** 0.45)
-                    self.assertFalse(sale["replay"])
+                    self.assertEqual(second.receive_json(), expected)
+                    for decision, state in [("NOOP", "holdCall"), ("SELL", "wait")]:
+                        reason = "manual" if decision == "SELL" else None
+                        observation.update(signal=decision, state=state, sell_reason=reason)
+                        expected.update(decision=decision, state=state, sell_reason=reason)
+                        client.portal.call(stream.publish, observation)
+                        self.assertEqual(first.receive_json(), expected)
+                        self.assertEqual(second.receive_json(), expected)
             self.assertFalse(stream._listeners)
 
     def test_rejects_external_browser_origin(self):

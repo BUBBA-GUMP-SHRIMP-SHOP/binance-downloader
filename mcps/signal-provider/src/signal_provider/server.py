@@ -4,7 +4,7 @@ import logging
 from math import isfinite
 import os
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TypedDict
 
 import httpx
@@ -17,6 +17,11 @@ from .model import PainMatrix
 from .recommendations import Recommendations
 
 
+GROUPS = 6
+MINUTES_PER_GROUP = 5
+MAX_HOLD = timedelta(minutes=GROUPS)
+
+
 class Decision(TypedDict, total=False):
     signal: str
     action: str
@@ -25,8 +30,11 @@ class Decision(TypedDict, total=False):
 
 class PredictionPoint(TypedDict, total=False):
     kpi: float
-    kpi_threshold: float | None
+    tracking: bool
+    declines_remaining: int | None
     actual_pain: float | None
+    hold_deadline: str | None
+    sell_reason: str | None
     predicted_pain: float
     updated_at: str
     open_time: int
@@ -54,7 +62,8 @@ class Trajectory(TypedDict):
 class Status(TypedDict):
     state: str
     allowed_events: list[str]
-    kpi_threshold: float | None
+    tracking: bool
+    declines_remaining: int | None
 
 
 @asynccontextmanager
@@ -64,26 +73,58 @@ async def create_server(recommendations: Recommendations | None = None):
     latest = {"status": "pending"}
     points: list[PredictionPoint] = []
     observation_lock = asyncio.Lock()
+    loop = asyncio.get_running_loop()
+    expiry: asyncio.TimerHandle | None = None
+    last_hold: PollResult | None = None
+
+    def expire_hold():
+        nonlocal latest, expiry, last_hold
+        if last_hold is None:
+            return
+        machine.transition("sell")
+        points.clear()
+        # Keep the timestamp of the last successful quote, even during an outage.
+        latest = {**last_hold, "signal": "SELL", "action": "sell", "state": machine.state,
+                  "sell_reason": "timeout", "message": "Hold expired using the last available observation"}
+        recommendations.publish(latest)
+        logging.info("SELL at hold deadline")
+        expiry = last_hold = None
 
     async def observe(event: Event | None = None):
-        nonlocal latest
+        nonlocal latest, expiry, last_hold
         async with observation_lock:
             if event is not None and event not in machine.allowed_events:
                 raise ValueError(f"Event {event!r} is invalid in state {machine.state!r}")
+            current = machine.purchase
             async with asyncio.timeout(10):
-                payload = await timeseries("BTCUSDT", 6, 5, "low")
+                payload = await timeseries("BTCUSDT", GROUPS, MINUTES_PER_GROUP, "low")
+            if current is not machine.purchase:
+                # The deadline already emitted SELL while this request was in flight.
+                return
             header, data = payload.splitlines()
             metadata = json.loads(header)
             price = float(metadata["price"])
             if not isfinite(price) or price <= 0:
                 raise ValueError("Invalid BTCUSDT price")
             open_time = metadata["series"][0][0]
-            updated_at = datetime.now(timezone.utc).isoformat()
             row = json.loads(data)
             neighbors = machine.neighbors(row)
             predicted = machine.predict_knn(row)
+            updated_at = datetime.now(timezone.utc).isoformat()
+            timed_out = expiry is not None and loop.time() >= expiry.when()
+            if timed_out:
+                event = "sell"
             point, action = machine.observe(price, updated_at, predicted, neighbors, event)
             point["open_time"] = open_time
+            entry = point["purchase_date"]
+            point["hold_deadline"] = (
+                (datetime.fromisoformat(entry) + MAX_HOLD).isoformat() if entry else None
+            )
+            point["sell_reason"] = None
+            if action == "sell":
+                point["sell_reason"] = (
+                    "timeout" if timed_out else "manual" if event == "sell" else "buffer_exhausted"
+                )
             if machine.state == "holdCall":
                 points.append(point)
             elif action == "sell":
@@ -96,13 +137,18 @@ async def create_server(recommendations: Recommendations | None = None):
                 "status": "ready",
                 "neighbors": neighbors,
             }
-            recommendations.publish(action, machine.state, "manual" if event else "model", latest)
+            if action == "call":
+                expiry = loop.call_later(MAX_HOLD.total_seconds(), expire_hold)
+            elif action == "sell" and expiry is not None:
+                expiry.cancel()
+                expiry = None
+            last_hold = latest if machine.purchase else None
+            recommendations.publish(latest)
             if action != "noop":
                 logging.info("%s at %s, price %s, KPI %s", action.upper(), updated_at, price, point["kpi"])
 
     async def poll():
         nonlocal latest
-        loop = asyncio.get_running_loop()
         while True:
             deadline = loop.time() + 10
             try:
@@ -151,7 +197,8 @@ async def create_server(recommendations: Recommendations | None = None):
         return {
             "state": machine.state,
             "allowed_events": machine.allowed_events,
-            "kpi_threshold": machine.kpi_threshold,
+            "tracking": machine.purchase.tracking if machine.purchase else False,
+            "declines_remaining": machine.purchase.declines_remaining if machine.purchase else None,
         }
 
     @mcp.tool()
@@ -196,6 +243,8 @@ async def create_server(recommendations: Recommendations | None = None):
     try:
         yield mcp
     finally:
+        if expiry is not None:
+            expiry.cancel()
         worker.cancel()
         with suppress(asyncio.CancelledError):
             await worker
