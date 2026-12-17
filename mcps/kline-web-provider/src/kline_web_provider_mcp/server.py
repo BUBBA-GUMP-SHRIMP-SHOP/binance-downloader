@@ -49,7 +49,7 @@ async def _post(
 
 
 def create_server(client: httpx.AsyncClient) -> MCPServer:
-    mcp = MCPServer("kline-web-provider")
+`    mcp = MCPServer("kline-web-provider")
 
     @mcp.resource("kline-web-provider://index")
     async def index() -> str:
@@ -155,7 +155,7 @@ def create_server(client: httpx.AsyncClient) -> MCPServer:
             clusters,
             include_config_meta=True,
         )
-
+`
     return mcp
 
 
