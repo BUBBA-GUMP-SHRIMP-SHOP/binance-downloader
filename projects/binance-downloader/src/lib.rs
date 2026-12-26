@@ -1,3 +1,4 @@
+mod convert_archive;
 mod display;
 mod paths;
 mod processor;

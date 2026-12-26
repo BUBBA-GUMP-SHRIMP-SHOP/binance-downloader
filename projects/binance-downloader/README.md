@@ -40,14 +40,20 @@ Without this flag, files are stored beneath
 is set, otherwise beneath the operating system's user data directory followed
 by the same `binance-archive/...` tree.
 
-Each archive is requested once, streamed to a `.zip.part` file, and renamed after
-the complete response is written. HTTP errors never become archive files.
-Nonempty existing files are skipped; their contents are not revalidated. Empty
-files are downloaded again. Missing remote archives (404) are counted separately.
+Downloads stream to `.zip.orig.part` and move to `.zip.orig` when complete.
+The downloader preserves this original and publishes a `.zip` with kline open
+and close times in microseconds. If conversion is unnecessary, the `.zip` is
+a relative symlink to the original. Keep both files together.
+
+A nonempty `.zip` is skipped without validation. If it is missing or empty,
+the downloader reuses a nonempty `.zip.orig` before requesting the archive.
+If an original is corrupt, remove it before retrying.
+
+Missing remote archives (404) are counted separately.
 Other failures and invalid URLs produce a nonzero exit status after remaining
 work finishes.
 
-Interrupted processes can leave `.zip.part` files. Remove the relevant stale
+Interrupted processes can leave `.zip.orig.part` files. Remove the relevant stale
 file before retrying, after ensuring no other downloader is using it. Exclusive
 creation of partial files prevents simultaneous writers from corrupting a file.
 Downloads restart from the beginning; byte-range resume is not implemented.

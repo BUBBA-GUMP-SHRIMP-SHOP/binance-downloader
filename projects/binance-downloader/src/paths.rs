@@ -85,14 +85,34 @@ impl FileInfo {
         archive_root: &Path,
         progress: impl FnMut(u64, Option<u64>),
     ) -> Result<Outcome> {
-        download_to(
-            client,
-            &self.remote_url(),
-            &self.local_path(archive_root),
-            progress,
-        )
-        .await
+        let output = self.local_path(archive_root);
+        if nonempty_file(&output).await? {
+            return Ok(Outcome::Existing);
+        }
+        let original = output.with_added_extension("orig");
+        let outcome = download_to(client, &self.remote_url(), &original, progress).await?;
+        if matches!(outcome, Outcome::Missing) {
+            return Ok(outcome);
+        }
+        tokio::task::spawn_blocking(move || crate::convert_archive::convert_archive(&original))
+            .await?
+            .with_context(|| format!("converting {}", output.display()))?;
+        Ok(outcome)
     }
+}
+
+async fn nonempty_file(path: &Path) -> Result<bool> {
+    match tokio::fs::metadata(path).await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => return Ok(true),
+        Ok(meta) => ensure!(
+            meta.is_file(),
+            "destination is not a file: {}",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(false)
 }
 
 async fn download_to(
@@ -101,15 +121,8 @@ async fn download_to(
     path: &Path,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Outcome> {
-    match tokio::fs::metadata(path).await {
-        Ok(meta) if meta.is_file() && meta.len() > 0 => return Ok(Outcome::Existing),
-        Ok(meta) => ensure!(
-            meta.is_file(),
-            "destination is not a file: {}",
-            path.display()
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    if nonempty_file(path).await? {
+        return Ok(Outcome::Existing);
     }
     let mut response = client.get(url).send().await.context("request failed")?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -120,7 +133,7 @@ async fn download_to(
         .context("server rejected download")?;
     let total = response.content_length();
     tokio::fs::create_dir_all(path.parent().context("missing destination directory")?).await?;
-    let temporary = path.with_extension("zip.part");
+    let temporary = path.with_added_extension("part");
     let file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -254,7 +267,7 @@ mod tests {
                 assert!(!path.exists());
             }
         }
-        assert!(!path.with_extension("zip.part").exists());
+        assert!(!path.with_added_extension("part").exists());
         if directory.exists() {
             tokio::fs::remove_dir_all(directory).await.unwrap();
         }
@@ -299,5 +312,42 @@ mod tests {
         .into_bytes();
         response.extend_from_slice(&body);
         response_case(&response, "downloaded").await;
+    }
+}
+
+#[tokio::test]
+async fn restores_outputs_from_preserved_originals() {
+    use std::io::{Read, Write};
+    let client = reqwest::Client::new();
+    let info = FileInfo::parse(
+        "https://data.binance.vision/data/spot/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2026-04.zip",
+    )
+    .unwrap();
+    let normalized = "1600000000000000,a,b,c,d,e,1600000059999999\n";
+    for row in ["1600000000000,a,b,c,d,e,1600000059999\n", normalized] {
+        let root = tempfile::tempdir().unwrap();
+        let output = info.local_path(root.path());
+        let original = output.with_added_extension("orig");
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("data.csv", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(row.as_bytes()).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        std::fs::write(&original, &bytes).unwrap();
+        std::fs::write(&output, []).unwrap();
+        info.download(&client, root.path(), |_, _| panic!("unexpected download"))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), bytes);
+        assert_eq!(output.is_symlink(), row == normalized);
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
+        let mut csv = String::new();
+        archive
+            .by_name("data.csv")
+            .unwrap()
+            .read_to_string(&mut csv)
+            .unwrap();
+        assert_eq!(csv, normalized);
     }
 }

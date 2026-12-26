@@ -213,8 +213,10 @@ dependencies = [
  "archive",
  "clap",
  "reqwest 0.13.2",
+ "tempfile",
  "tokio",
  "url",
+ "zip",
 ]
 
 [[package]]
