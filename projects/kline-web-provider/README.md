@@ -97,8 +97,7 @@ CSV columns 0–5 as JSON numbers plus an `interpolated` marker:
 {"open_time":1735689600000000,"open":1.25,"high":2.5,"low":1.0,"close":2.0,"volume":100.5,"interpolated":0.0}
 ```
 
-`open_time` preserves the archive's timestamp unit (milliseconds before 2025,
-microseconds from January 2025). Decimal values retain their precision as JSON
+`open_time` is in microseconds for every archive month. Decimal values retain their precision as JSON
 numbers. Invalid numeric values or missing columns fail with HTTP 500 before the
 first row, or a body read error if streaming has begun. `/klines` continues to
 return the original CSV rows.

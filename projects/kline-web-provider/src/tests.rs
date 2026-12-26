@@ -545,9 +545,9 @@ fn jsonl_carry_forward_carries_values_only_between_real_rows() {
 }
 
 #[test]
-fn jsonl_carry_forward_handles_the_archive_timestamp_unit_transition() {
+fn jsonl_carry_forward_keeps_microseconds_across_2025_boundary() {
     let root = tempfile::tempdir().unwrap();
-    write_month(root.path(), 2024, 12, b"1735689480000,1,2,3,4,5\n");
+    write_month(root.path(), 2024, 12, b"1735689480000000,1,2,3,4,5\n");
     write_month(root.path(), 2025, 1, b"1735689720000000,6,7,8,9,10\n");
     let client = Client::tracked(build_rocket(root.path().into())).unwrap();
     let response = client
@@ -568,8 +568,8 @@ fn jsonl_carry_forward_handles_the_archive_timestamp_unit_transition() {
     assert_eq!(
         timestamps,
         [
-            1735689480000,
-            1735689540000,
+            1735689480000000,
+            1735689540000000,
             1735689600000000,
             1735689660000000,
             1735689720000000

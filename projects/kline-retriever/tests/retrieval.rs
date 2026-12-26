@@ -21,22 +21,18 @@ fn write_zip(root: &Path, month: &str, body: &str) {
     zip.finish().unwrap();
 }
 
-fn row(date: &str, micros: bool) -> String {
-    let timestamp = parse_date(date).unwrap().timestamp();
-    format!(
-        "{},1,2,3,4,5",
-        timestamp * if micros { 1_000_000 } else { 1_000 }
-    )
+fn row(date: &str) -> String {
+    format!("{},1,2,3,4,5", parse_date(date).unwrap().timestamp_micros())
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn publishes_chronologically_with_inclusive_bounds_and_mixed_timestamp_units() {
+async fn publishes_chronologically_with_inclusive_bounds_and_microsecond_timestamps() {
     let root = tempfile::tempdir().unwrap();
-    let before = row("2024-12-31T23:58", false);
-    let first = row("2024-12-31T23:59", false);
-    let second = row("2025-01-01T00:00", true);
-    let last = row("2025-03-01T00:00", true);
-    let after = row("2025-03-01T00:01", true);
+    let before = row("2024-12-31T23:58");
+    let first = row("2024-12-31T23:59");
+    let second = row("2025-01-01T00:00");
+    let last = row("2025-03-01T00:00");
+    let after = row("2025-03-01T00:01");
     // Create in reverse order, leaving February absent.
     write_zip(root.path(), "2025-03", &format!("{last}\n{after}\n"));
     write_zip(root.path(), "2025-01", &format!("{second}\n"));

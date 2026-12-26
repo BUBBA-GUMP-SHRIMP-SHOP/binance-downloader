@@ -12,12 +12,8 @@ _FEATURES = ["open_time", "d_gain", "gain", "d_pain", "pain"]
 
 
 def fix_timestamp(df: pd.DataFrame) -> pd.DataFrame:
-    """Convert mixed millisecond and microsecond open times in place."""
-    open_time = df["open_time"].to_numpy(dtype=np.int64, copy=True)
-    np.multiply(
-        open_time, 1000, out=open_time, where=open_time < 100_000_000_000_000
-    )
-    df["open_time"] = pd.to_datetime(open_time, unit="us")
+    """Convert microsecond open times to datetimes in place."""
+    df["open_time"] = pd.to_datetime(df["open_time"], unit="us")
     return df
 
 

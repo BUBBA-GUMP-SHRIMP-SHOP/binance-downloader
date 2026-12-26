@@ -56,19 +56,6 @@ impl KlineJson {
         })
     }
 
-    // Spot archives switched timestamp units at 2025-01-01 UTC.
-    const MICROSECOND_START: u64 = 1_735_689_600_000_000;
-
-    fn micros(&self) -> io::Result<u64> {
-        if self.open_time >= Self::MICROSECOND_START {
-            Ok(self.open_time)
-        } else {
-            self.open_time
-                .checked_mul(1_000)
-                .ok_or_else(|| io::Error::other("timestamp overflow"))
-        }
-    }
-
     fn encode(&self) -> io::Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
         bytes.push(b'\n');
@@ -160,17 +147,13 @@ impl KlineReader {
         ) {
             if let Some(previous) = &self.previous {
                 let next_time = previous
-                    .micros()?
+                    .open_time
                     .checked_add(60_000_000)
                     .ok_or_else(|| io::Error::other("timestamp overflow"))?;
-                if next_time < record.micros()? {
+                if next_time < record.open_time {
                     let mut filled = previous.clone();
                     filled.interpolated = 1.0;
-                    filled.open_time = if next_time >= KlineJson::MICROSECOND_START {
-                        next_time
-                    } else {
-                        next_time / 1_000
-                    };
+                    filled.open_time = next_time;
                     self.next = Some(record);
                     filled
                 } else {

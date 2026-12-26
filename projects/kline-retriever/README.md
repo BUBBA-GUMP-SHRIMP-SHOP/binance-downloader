@@ -11,8 +11,8 @@ crate resolves it from `ARCHIVE_BASE_PATH` or the OS data directory.
 
 Dates are UTC and inclusive, filtered using each row's opening timestamp.
 Missing monthly files are skipped. ZIPs are read in chronological month order,
-preserving CSV row order and removing line endings. Timestamp units are milliseconds
-before 2025 and microseconds from January 2025. Invalid ZIPs, missing expected CSV
+preserving CSV row order and removing line endings. All archives must use
+microsecond timestamps. Invalid ZIPs, missing expected CSV
 entries, invalid timestamps, and read failures return errors. Only local archives
 are read; missing data is not downloaded.
 
