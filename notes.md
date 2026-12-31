@@ -1,4 +1,32 @@
+# Create local MCP with metered shopify access
+
+https://share.google/aimode/tkvCwl3WTXQt69w4z
+
+
+
+
+
+# Prompt for getting all entries
+
+> Generate a fresh `data/indi-jsonl-BTCUSDT-w1-c1.jsonl` file using the running kline-web-provider server at `http://localhost:9001/indi-jsonl`.
+>
+> - Symbol: `BTCUSDT`
+> - Window: `1`
+> - Period: Last five complete calendar years of rolling monthly data (60 complete months).
+> - Use Europe/Berlin month boundaries converted to UTC.
+> - Execute monthly POST requests, setting `clusters` to the number of minutes in each month, respecting the 50,000-cluster limit.
+> - Concatenate responses in chronological order.
+> - Preserve the server's original JSONL output without modifying timestamps or indicator values.
+> - Validate timestamp continuity, duplicates, missing rows, and total row count.
+> - Save the existing file as a backup and replace it only after successful validation.
+> - If the server fails, investigate and resolve the failure. Do not reuse existing JSONL data as a fallback.
+> - Report the executed queries, date range, row count, file size, and validation results.
+
 # Order of caluclations
+
+
+
+
 
 - btcusdt get last 5 years
   - d
